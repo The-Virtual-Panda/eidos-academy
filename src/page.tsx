@@ -4408,6 +4408,11 @@ function Answering({
   }
 }
 
+// One of the app's sounds by its name, on an app new enough to play them (host.sound, eidosmd 0.30).
+function sound(host: PluginHost, name: string): void {
+  if ('sound' in host && typeof host.sound === 'function') host.sound(name);
+}
+
 // What answering shows: right or not with the reason and the reference, or for a written
 // answer the model answer and what a full answer covers.
 function Feedback({ asked, kind, references }: { asked: Asked; kind: AttemptKind; references: Referenced[] }): JSX.Element {
@@ -4644,6 +4649,7 @@ function Take({ id, kind, mode }: { id: string; kind: AttemptKind; mode: Attempt
       const submitted = await host.post<Submitted>('attempt', { quiz: id, kind, mode, answers });
       keepSitting(sittingKey, null);
       setFinished(submitted);
+      sound(host, 'quiz-finished');
     } catch (cause) {
       setFailure(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -4685,7 +4691,12 @@ function Take({ id, kind, mode }: { id: string; kind: AttemptKind; mode: Attempt
               <img src={assetSrc(question.image.trim())} alt="" />
             </figure>
           )}
-          <Answering key={question.id} asked={item} kind={kind} onDraft={(draft) => update({ draft })} onGive={(given) => update({ given })} onSelf={(self) => update({ self })} />
+          <Answering key={question.id} asked={item} kind={kind} onDraft={(draft) => update({ draft })} onGive={(given) => {
+              update({ given });
+              const right = isRight(question, given);
+              if (right !== null) sound(host, right ? 'answer-right' : 'answer-wrong');
+            }}
+            onSelf={(self) => update({ self })} />
           {item.given !== null && <Feedback asked={item} kind={kind} references={data.references} />}
           {answered && (
             <>
@@ -5349,7 +5360,9 @@ function Study({ deck, course, mode }: { deck: string | null; course: string | n
     setFailure(null);
     redraw((turn) => turn + 1);
     try {
-      setFinished(await host.post<Studied>('study', { mode, started_at: started.current, answers: held.answers }));
+      const studied = await host.post<Studied>('study', { mode, started_at: started.current, answers: held.answers });
+      setFinished(studied);
+      sound(host, 'quiz-finished');
     } catch (cause) {
       setFailure(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -5361,6 +5374,7 @@ function Study({ deck, course, mode }: { deck: string | null; course: string | n
     const held = sitting.current;
     if (!held || held.flipped || held.saving || held.position >= held.queue.length) return;
     held.flipped = true;
+    sound(host, 'card-flip');
     redraw((turn) => turn + 1);
   };
   const answer = (got: boolean): void => {
