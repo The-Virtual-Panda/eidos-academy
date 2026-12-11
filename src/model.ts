@@ -174,6 +174,7 @@ function joinFrontmatter(data: Record<string, unknown>, body: string): string {
 //
 //   - [x] A residence for God
 //   - [ ] A gathering place for the people
+//     **Why:** The people gathered outside it, and only priests went in.
 //
 //   **Why:** The lecturer stresses it was where God lived.
 //
@@ -187,6 +188,8 @@ const ITEM = /^\s*\d+[.)]\s+(.*)$/;
 const BULLET = /^\s*[-*]\s+(.*)$/;
 const PAIR = /^(.*?)\s*(?:→|->)\s*(.*)$/;
 const REFERENCE = /^\*\*Reference:\*\*\s*(.*)$/;
+// why a wrong option is wrong, indented under it
+const OPTION_WHY = /^\s+\*\*Why:\*\*\s*(.*)$/;
 const FIELD = /^\*\*(Type|Context|Image|Points|Why|Reference|Model answer|Covers):\*\*\s*(.*)$/;
 
 export function parseQuestions(body: string): Question[] {
@@ -205,6 +208,7 @@ export function parseQuestions(body: string): Question[] {
       model: lines.model.join('\n').trim(),
       covers: lines.covers.join('\n').trim(),
       answer: question.correct[0] ?? null,
+      option_whys: question.option_whys.length > 0 ? question.options.map((_, index) => question.option_whys[index] ?? '') : [],
     });
     held = null;
   };
@@ -250,6 +254,12 @@ export function parseQuestions(body: string): Question[] {
       current.part = 'done';
       continue;
     }
+    const optionWhy = OPTION_WHY.exec(line);
+    if (optionWhy && current.part === 'done' && current.options.length > 0) {
+      current.option_whys = current.options.map((_, index) => current.option_whys[index] ?? '');
+      current.option_whys[current.options.length - 1] = optionWhy[1]!.trim();
+      continue;
+    }
     const item = ITEM.exec(line);
     if (item && current.type === 'order') {
       current.items.push(item[1]!.trim());
@@ -283,7 +293,12 @@ export function renderQuestions(questions: Question[]): string {
       if (question.points !== 1) parts.push(`**Points:** ${question.points}`);
       if (question.type === 'choice' || question.type === 'truefalse' || question.type === 'all') {
         const right = new Set(question.type === 'all' ? question.correct : question.answer === null ? [] : [question.answer]);
-        parts.push(question.options.map((option, index) => `- [${right.has(index) ? 'x' : ' '}] ${oneLine(option)}`).join('\n'));
+        const optionLines = question.options.flatMap((option, index) => {
+          const line = `- [${right.has(index) ? 'x' : ' '}] ${oneLine(option)}`;
+          const why = right.has(index) ? '' : oneLine(question.option_whys?.[index] ?? '');
+          return why ? [line, `  **Why:** ${why}`] : [line];
+        });
+        parts.push(optionLines.join('\n'));
       } else if (question.type === 'short') {
         parts.push(question.accepted.map((answer) => `- ${oneLine(answer)}`).join('\n'));
       } else if (question.type === 'order') {

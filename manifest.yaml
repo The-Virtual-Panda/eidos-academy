@@ -3,7 +3,7 @@ name: academy
 title: Academy
 description: "Build quizzes and flashcard decks on your project's content, group them into ordered courses, and follow how people are doing over time"
 version: 0.6.0
-min_host: 0.18.0
+min_host: 0.21.0
 # a quiz's public link, drawn by dist/guest.js once Eidos has reviewed this version (Plugin Share Links REQ1)
 share_links: true
 folder:
@@ -17,5 +17,20 @@ files:
     merge: text
   - path: '{folder}/**'
     merge: text
-settings: []
+settings:
+  - name: courses
+    type: checkbox
+    scope: root
+    default: true
+    meaning: "group quizzes and decks into courses people enroll in; a course is made of quizzes, so quizzes stay on while this is on"
+  - name: quizzes
+    type: checkbox
+    scope: root
+    default: true
+    meaning: "build and take quizzes; always on while courses are on"
+  - name: decks
+    type: checkbox
+    scope: root
+    default: true
+    meaning: "build and study flashcard decks; turning a part off hides it and keeps what it holds"
 agents: "Quizzes and flashcard decks on the project's content live in the Academy plugin's folder, grouped into courses or kept as one-offs, with people's results and study sessions in its workspace. Run `eidos instructions academy` before writing a quiz, a deck, or a study plan; `eidos academy` lists and edits them, and lessons, wiki pages, and study plans stay blueprints in the project's collections."

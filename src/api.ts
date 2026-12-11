@@ -67,6 +67,12 @@ export interface QuizRow {
   best: number | null;
   // the person has an official attempt with an answer still waiting for a grade
   waiting: boolean;
+  // when the person last took it in a way that counts
+  last_taken: string | null;
+  // how many of its questions their latest answers got wrong
+  missed: number;
+  // written answers waiting for this person to grade them
+  to_grade: number;
   may_edit: boolean;
   may_manage: boolean;
   // kept just for the person, on this machine (Academy REQ76)
@@ -173,7 +179,12 @@ export function makeApi(host: Host) {
     throw new HostError(404, `no quiz, deck, or course ${id}; eidos academy list shows them`);
   };
 
-  const nameOf = (alias: string | null): string | null => (alias === null ? null : (store.people().find((person) => person.alias === alias)?.name ?? alias));
+  const totalsOf = (quiz: string): { average: number | null; people: number } => {
+    const { average, people } = compare(store.officialAttempts(quiz), null);
+    return { average, people };
+  };
+
+  const nameOf = (alias: string | null): string | null => (alias === null ? null : store.nameOf(alias));
 
   // Each quiz's and deck's place in its course, which the two share.
   const placesOf = (): Map<string, number> => {
@@ -187,19 +198,35 @@ export function makeApi(host: Host) {
     a.rank - b.rank ||
     a.title.localeCompare(b.title);
 
+  // A quiz's written answers waiting for a grade, for those who grade them (Academy REQ65); null for anyone else.
+  const toGrade = (quiz: Quiz): number | null => {
+    if (quiz.local || !canSeeResults(quiz, store.access())) return null;
+    return writtenAnswers([...store.officialAttempts(quiz.id), ...store.guestAttempts(quiz.id)]).filter((answer) => answer.earned === null).length;
+  };
+
+  // a part of Academy the project turned off is left out of every list, its files kept
   const rows = (): QuizRow[] => {
-    const { quizzes, courses } = store.list();
+    const features = store.features();
+    if (!features.quizzes) return [];
+    const { quizzes, courses: every } = store.list();
+    const courses = features.courses ? every : [];
     const me = store.me();
     const official = store.officialAttempts();
     const places = placesOf();
     const inOrder = [...quizzes].sort(courseOrder(courses));
+    const practice = store.practiceAttempts();
     return inOrder.map((quiz) => {
-      const place = quiz.course ? (places.get(quiz.id) ?? null) : null;
+      const mine = [
+        ...official.filter((attempt) => attempt.quiz === quiz.id && Boolean(me?.alias) && attempt.by === me!.alias),
+        ...practice.filter((attempt) => attempt.quiz === quiz.id && (!me?.alias || attempt.by === me.alias || attempt.by === LOCAL_PERSON)),
+      ];
+      const counted = scoredAttempts(quiz, mine).filter((attempt) => attempt.kind === 'official');
+      const place = features.courses && quiz.course ? (places.get(quiz.id) ?? null) : null;
       return {
         id: quiz.id,
         title: quiz.title,
         path: quiz.path,
-        course: quiz.course,
+        course: features.courses ? quiz.course : null,
         course_title: courses.find((course) => course.id === quiz.course)?.title ?? null,
         place,
         status: quiz.status,
@@ -209,6 +236,13 @@ export function makeApi(host: Host) {
         created_by_name: nameOf(quiz.created_by),
         best: ownBest(quiz, me?.alias ?? null, official),
         waiting: !quiz.local && Boolean(me?.alias) && official.some((attempt) => attempt.quiz === quiz.id && attempt.by === me!.alias && !settled(attempt)),
+        last_taken:
+          counted
+            .map((attempt) => attempt.completed_at)
+            .sort()
+            .at(-1) ?? null,
+        missed: practiceSets(quiz, mine).missed.length,
+        to_grade: toGrade(quiz) ?? 0,
         may_edit: canEdit(quiz, store.access()),
         may_manage: canManage(quiz, store.access()),
         local: quiz.local,
@@ -217,7 +251,10 @@ export function makeApi(host: Host) {
   };
 
   const deckRows = (): DeckRow[] => {
-    const { decks, courses } = store.list();
+    const features = store.features();
+    if (!features.decks) return [];
+    const { decks, courses: every } = store.list();
+    const courses = features.courses ? every : [];
     const alias = store.me()?.alias ?? null;
     const mine = store.reviewsOf(alias);
     const places = placesOf();
@@ -230,9 +267,9 @@ export function makeApi(host: Host) {
         id: deck.id,
         title: deck.title,
         path: deck.path,
-        course: deck.course,
+        course: features.courses ? deck.course : null,
         course_title: courses.find((course) => course.id === deck.course)?.title ?? null,
-        place: deck.course ? (places.get(deck.id) ?? null) : null,
+        place: features.courses && deck.course ? (places.get(deck.id) ?? null) : null,
         draws_from: deck.draws_from,
         cards: studiable(deck).length,
         created_by: deck.created_by,
@@ -307,6 +344,7 @@ export function makeApi(host: Host) {
       return {
         me: me ? { name: me.name, alias: me.alias, owner: me.owner } : null,
         folder: store.folderName(),
+        features: store.features(),
         quizzes: rows(),
         decks: deckRows(),
         // what Quizzes, Academy's name before 0.3.0, left in the project, for the page to offer the move
@@ -314,14 +352,16 @@ export function makeApi(host: Host) {
           const left = store.quizzesLeft();
           return left.files.length + left.results.length > 0 ? { folder: left.folder, quizzes: left.files.length, results: left.results.length, may_move: store.access().owner } : null;
         })(),
-        courses: store.list().courses.map((course) => ({
+        courses: (store.features().courses ? store.list().courses : []).map((course) => ({
           id: course.id,
           title: course.title,
           created_by: course.created_by,
+          created_by_name: nameOf(course.created_by),
           enrolled: me?.alias ? Boolean(store.enrollmentsOf(me.alias)[course.id]) : false,
           may_edit: canEdit(course, store.access()),
           local: course.local,
         })),
+        may_sign: store.cannotSign() === null,
       };
     },
 
@@ -353,14 +393,11 @@ export function makeApi(host: Host) {
           keep: !quiz.local && canManage(quiz, store.access()),
           keep_why: quiz.local ? null : keepWhy(quiz.id),
         },
-        // written answers waiting for a grade, for those who grade them (Academy REQ65)
-        to_grade:
-          !quiz.local && canSeeResults(quiz, store.access())
-            ? writtenAnswers([...store.officialAttempts(quiz.id), ...store.guestAttempts(quiz.id)]).filter((answer) => answer.earned === null).length
-            : null,
+        to_grade: toGrade(quiz),
         // guests' attempts from its public links, for the Guests tab (Academy REQ72); null to anyone who may not see them
         guests: !quiz.local && canSeeResults(quiz, store.access()) ? store.guestAttempts(quiz.id).length : null,
         scores: myScores(scoredAttempts(quiz, mine)),
+        everyone: quiz.local ? null : totalsOf(quiz.id),
         practice: practiceSets(quiz, mine),
         whole_quiz: askable(quiz).map((question) => question.id),
         // what the questions' references and the quiz's own sources name, so the page links them
@@ -452,6 +489,25 @@ export function makeApi(host: Host) {
         average: quiz.local ? null : compare(store.officialAttempts(quiz.id), null).average,
         practice: practiceSets(quiz, mine),
       };
+    },
+
+    // Turns a part of Academy on or off for the project. Courses are made of quizzes, so turning them on turns quizzes on.
+    async setFeature(name: string, on: boolean) {
+      if (name !== 'courses' && name !== 'quizzes' && name !== 'decks') throw new HostError(400, `Academy has no part called ${name}`);
+      if (name === 'quizzes' && !on && store.features().courses) throw new HostError(409, 'courses are made of quizzes; turn courses off first');
+      await host.settings().set(name, on);
+      if (name === 'courses' && on) await host.settings().set('quizzes', true);
+      return store.features();
+    },
+
+    // Deletes a person's own practice on a quiz: one attempt, or all of it when none is named.
+    removePractice(id: string, attemptId: string | null) {
+      const quiz = store.quiz(id);
+      const mine = myAttempts(quiz.id, store.me()?.alias ?? null).filter((attempt) => attempt.kind === 'practice');
+      const chosen = attemptId === null ? mine : mine.filter((attempt) => attempt.id === attemptId);
+      if (attemptId !== null && chosen.length === 0) throw new HostError(404, `no practice attempt ${attemptId} of yours on this quiz`);
+      store.removePractice(chosen);
+      return { removed: chosen.length };
     },
 
     // ---- grading written answers (Academy REQ65 to REQ67) ----

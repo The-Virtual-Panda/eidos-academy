@@ -64,6 +64,7 @@ interface QuestionOptions {
   model?: string;
   covers?: string;
   why?: string;
+  optionWhy: string[];
   reference?: string;
 }
 
@@ -77,6 +78,19 @@ function answerIndexes(values: string[], options: string[]): number[] {
     if (!Number.isInteger(number) || number < 1 || number > options.length) throw new HostError(400, `--answer is an option's number, 1 to ${options.length}`);
     return number - 1;
   });
+}
+
+// Each `--option-why "2: text"` set on its option, over the whys the question already has; an empty text takes one out.
+function optionWhysFrom(values: string[], question: Question): string[] {
+  const whys = question.options.map((_, index) => question.option_whys[index] ?? '');
+  for (const value of values) {
+    const match = /^\s*(\d+|true|false)\s*:\s*(.*)$/is.exec(value);
+    if (!match) throw new HostError(400, `--option-why is "<option number>: <why it is wrong>", and "${value}" is not`);
+    const [index] = answerIndexes([match[1]!], question.options);
+    if (question.correct.includes(index!)) throw new HostError(400, `option ${match[1]} is a right answer, so its reason goes in --why`);
+    whys[index!] = match[2]!.trim();
+  }
+  return whys;
 }
 
 function pairOf(value: string): { left: string; right: string } {
@@ -123,8 +137,10 @@ function questionFrom(options: QuestionOptions, id: string, held: Question | nul
   else if (options.option.length > 0) {
     question.options = options.option;
     question.correct = [];
+    question.option_whys = [];
   }
   if (options.answer.length > 0) question.correct = answerIndexes(options.answer, question.options);
+  if (options.optionWhy.length > 0) question.option_whys = optionWhysFrom(options.optionWhy, question);
   if (options.accept.length > 0) question.accepted = options.accept;
   if (options.item.length > 0) question.items = options.item;
   if (options.pair.length > 0) question.pairs = options.pair.map(pairOf);
@@ -312,6 +328,7 @@ const entry: CliEntry = {
           .option('--model <text>', "a written answer's model answer, shown once it is submitted")
           .option('--covers <text>', 'what a full written answer covers, which the grader grades against')
           .option('--why <text>', 'why that answer is right (every type but a written answer)')
+          .option('--option-why <n: text>', 'why a wrong option is wrong, as "2: text" (optional, repeatable)', collect, [] as string[])
           .option('--reference <ref>', 'where it comes from: a blueprint id, with #section or not, an asset path, or a link')
           .option('--json', 'the question');
 

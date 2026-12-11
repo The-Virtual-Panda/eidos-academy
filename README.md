@@ -6,7 +6,7 @@ Turn your project's content into quizzes and flashcard decks, group them into co
 
 ## What it does for you
 
-- **Build a quiz from anything in your project**: a blueprint, an asset, or a link. Your own AI agent writes the questions, you regenerate the ones you don't like, or you write them yourself. Every question has its answer and the reason why, and can link to the section it comes from.
+- **Build a quiz from anything in your project**: a blueprint, an asset, or a link. Your own AI agent writes the questions, you regenerate the ones you don't like, or you write them yourself. Every question has its answer and the reason why, each wrong option can say why it is wrong, and a question can link to the section it comes from.
 - **Seven types of question**: multiple choice, true or false, check all that are true, short answer, put in order, match, and written answer. Make a question worth more points, give it a passage or a hint to read alongside, or add an image from your assets. Questions and options are shuffled for each attempt unless you turn that off.
 - **Learn while you answer.** The moment you check an answer you see whether it is right and why, and the result reviews every question with its explanation.
 - **Grade written answers** on a quiz's To grade tab. The person sees the model answer as soon as they submit, and their score is final once it is graded. Grade with AI has your own agent grade every waiting answer, each person getting their grade at once, or the grades waiting for you to review if you choose.
@@ -42,16 +42,16 @@ The To grade tab lists the written answers waiting for a grade. Start grading wa
 
 1. In Eidos MD, open **Settings**, then **Community plugins**, and press **Browse**.
 2. Find **Academy**, press **Install**, then **Enable**.
-3. Open **Academy** from the activity bar (the graduation cap). A project with nothing in Academy yet opens on **Get started with Academy**; you can open it again any time from **Get started** in the sidebar.
+3. Open **Academy** from the activity bar (the graduation cap). A project with nothing in Academy yet opens on **Get started with Academy**. Once it has something, Academy opens on its **home**: the quiz to take next, what waits for you, and a table each of your courses, quizzes, and decks.
 4. Pick **A quiz**, **A deck**, or **A course**, and press **Continue**. Give it a title, then choose what it draws from: the blueprints, assets, and links its questions or cards come from.
 5. Choose **Generate with AI** (your agent writes them in Chat, from what it draws from) or **Write them myself**, then press **Create quiz**, **Create deck**, or **Create course**. On the next screen, press **Generate your questions** or **Write your questions** (cards, for a deck).
-6. To try a quiz, open it and press **Take officially**, or practice first with **Whole quiz**, **Retry missed**, or **Not yet seen**. To study, press **Study** beside a deck in its course or on **Keep studying**. To follow a course, open it and press **Enroll**.
+6. To try a quiz, open it and press **Take quiz**, or practice first with **Whole quiz**, **Retry missed**, or **Not yet seen**. To study, press **Study** beside a deck in its course or on **Keep studying**. To follow a course, open it and press **Enroll**.
 
-Later, **New quiz**, **New deck**, and **New course** on Academy's list start more, **Make flashcards from it** on a quiz turns it into a deck, and **Build a study plan** on a course asks your agent for reading sessions.
+Later, **New quiz**, **New deck**, and **New course** under **New** on Academy's home start more, **Make flashcards from it** on a quiz turns it into a deck, and **Build a study plan** on a course asks your agent for reading sessions.
 
 ## Requirements
 
-- Eidos MD 0.18.0 or later.
+- Eidos MD 0.21.0 or later.
 - On Eidos MD 0.26.0 or later, a question or a card you haven't saved asks before it's lost: leaving the page, opening another question or card, or adding a new one asks **Save**, **Discard**, or **Keep editing**, and a save that fails keeps what you wrote and says why. On an older Eidos MD, leaving drops it as before.
 - To generate questions or cards, or to grade with AI: the AI Agent plugin switched on, with your own agent. Everything else works without one.
 
@@ -78,7 +78,7 @@ Guests' attempts land on the quiz's **Guests** tab, live, apart from the project
 
 ## Coming from Quizzes
 
-Academy was called Quizzes before 0.3.0. In a project that used Quizzes, Academy's list offers **Move them into Academy** to a project owner. Every quiz, course, result, and enrollment moves over with the same ids.
+Academy was called Quizzes before 0.3.0. In a project that used Quizzes, Academy's home offers **Move them into Academy** to a project owner. Every quiz, course, result, and enrollment moves over with the same ids.
 
 ## From the terminal
 

@@ -14,6 +14,7 @@ const entry: AppEntry<Api> = {
   name: 'academy',
   mount(host, api) {
     host.route('GET', 'overview', () => api.overview());
+    host.route('PUT', 'feature', (request) => api.setFeature(need(request, 'name'), request.body['on'] === true));
     host.route('GET', 'pickable', () => api.pickable());
 
     host.route('GET', 'quiz', (request) => api.quiz(need(request, 'id')));
@@ -30,6 +31,7 @@ const entry: AppEntry<Api> = {
     host.route('GET', 'results', (request) => api.results(need(request, 'id')));
     host.route('GET', 'attempt', (request) => api.attempt(need(request, 'id'), need(request, 'attempt')));
     host.route('POST', 'attempt', (request) => api.submit(request.body as Parameters<Api['submit']>[0]));
+    host.route('DELETE', 'practice', (request) => api.removePractice(need(request, 'id'), request.query.get('attempt')));
     host.route('GET', 'to-grade', (request) => api.toGrade(need(request, 'id')));
     host.route('POST', 'grade', (request) => api.grade(request.body as Parameters<Api['grade']>[0]));
     host.route('GET', 'guests', (request) => api.guests(need(request, 'id')));

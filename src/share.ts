@@ -2,7 +2,7 @@
 // which holds every question as it is asked and no answer; and the key Eidos checks each answer against and never sends. Both
 // are files in the plugin's workspace, rewritten as the quiz changes, so an open link follows it. Nothing here needs Node, so
 // guest.js reads the same shapes it is drawn from.
-import { answerText, blankQuestion, isRight, type Question, type QuestionType, referenceLink, type Response } from './question.ts';
+import { answerText, blankQuestion, isRight, type Question, type QuestionType, referenceLink, type Response, wrongWhy } from './question.ts';
 import { withTotals, type Attempt, type AttemptAnswer, type GuestName, type Quiz } from './model.ts';
 
 export const GUEST_FOLDER = 'guest';
@@ -38,6 +38,8 @@ export interface GuestCopy {
 export interface Shown {
   right: string;
   why: string;
+  // why each wrong option is wrong, by its index as written; absent when none has one
+  option_whys?: string[];
   reference: { text: string } | { url: string } | null;
   model?: string;
   covers?: string;
@@ -157,6 +159,7 @@ export function shareKey(askable: Question[], titleOf: (id: string) => string | 
       shown.model = question.model;
       shown.covers = question.covers;
     }
+    if (question.options.some((_, index) => wrongWhy(question, index))) shown.option_whys = question.options.map((_, index) => wrongWhy(question, index));
     const key = markedKey(question);
     if (key) shown.key = key;
     questions[question.id] = { ...(compared(question) ?? {}), points: question.points, shown };

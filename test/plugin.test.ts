@@ -130,6 +130,21 @@ test('an official attempt is committed, a practice attempt stays local, and copi
   assert.ok(existsSync(path.join(sandbox.root, '.eidos/plugins/academy/local/results', practice.attempt.by, `${practice.attempt.id}.yaml`)));
   assert.equal(readdirSync(folder).filter((name) => name.endsWith('.yaml')).length, 1, 'practice is never with the committed results');
 
+  interface HomeRow {
+    id: string;
+    missed: number;
+    last_taken: string | null;
+    to_grade: number;
+  }
+  const home = await sandbox.route<{ may_sign: boolean; quizzes: HomeRow[] }>('GET', 'overview');
+  const row = home.quizzes.find((held) => held.id === quiz.id)!;
+  assert.equal(home.may_sign, true);
+  assert.equal(row.missed, 0, 'a question missed and then practiced right is no longer missed');
+  assert.ok(row.last_taken, 'an official attempt says when the quiz was last taken');
+  assert.equal(row.to_grade, 0);
+  const page = await sandbox.route<{ everyone: { average: number; people: number } }>('GET', 'quiz', { query: { id: quiz.id } });
+  assert.deepEqual(page.everyone, { average: 0.5, people: 1 }, 'practice never moves the average');
+
   await json('academy', 'question', 'set', quiz.id, one.id, '--prompt', 'Replaced', '--regenerated');
   const again = await sandbox.route<{ answers: Array<{ question: { prompt: string } }> }>('GET', 'attempt', { query: { id: quiz.id, attempt: official.attempt.id } });
   assert.equal(again.answers[0]!.question.prompt, 'One', 'an attempt keeps the question as it was asked');
@@ -616,4 +631,65 @@ test('every question type is written from the shell, and a written answer waits 
   assert.ok(existsSync(path.join(sandbox.root, '.eidos/plugins/academy/results/own/grades')), "a grade is kept in the grader's own folder");
   const mine = await sandbox.route<{ attempt: { score: number; waiting: number } }>('GET', 'attempt', { query: { id: quiz.id, attempt: taken.attempt.id } }).catch(() => null);
   if (mine) assert.equal((mine as unknown as { score: number }).score, 8);
+});
+
+test('a wrong option says why it is wrong, in the file and from the shell', async () => {
+  const quiz = await json<Quiz>('academy', 'quiz', 'new', 'Wrong whys');
+  const options = ['--option', 'Right', '--option', 'Near', '--option', 'Far', '--answer', '1', '--why', 'Because'];
+  const added = await json<{ id: string; option_whys: string[] }>('academy', 'question', 'add', quiz.id, '--prompt', 'P', ...options, '--option-why', '2: Close, but no');
+  assert.deepEqual(added.option_whys, ['', 'Close, but no', '']);
+  const text = readFileSync(path.join(sandbox.root, quiz.path), 'utf8');
+  assert.match(text, /- \[ \] Near\n {2}\*\*Why:\*\* Close, but no\n- \[ \] Far/);
+  const set = await json<{ option_whys: string[] }>('academy', 'question', 'set', quiz.id, added.id, '--option-why', '3: Not even close');
+  assert.deepEqual(set.option_whys, ['', 'Close, but no', 'Not even close']);
+  const refused = await sandbox.run(['academy', 'question', 'set', quiz.id, added.id, '--option-why', '1: No'], { env: { EIDOS_USER: 'ada' } });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /goes in --why/);
+});
+
+test('a person deletes their own practice, one attempt or all of it, and never an official one', async () => {
+  const quiz = await json<Quiz>('academy', 'quiz', 'new', 'Practice gone', '--open');
+  const one = await question(quiz.id, 'One');
+  const take = (attemptKind: string): Promise<{ attempt: { id: string } }> =>
+    sandbox.route('POST', 'attempt', { body: { quiz: quiz.id, kind: attemptKind, mode: 'whole', answers: [{ question: one.id, chosen: 0 }] } });
+  const official = await take('official');
+  const first = await take('practice');
+  await take('practice');
+  await take('practice');
+  const history = async (): Promise<string[]> => {
+    const view = await sandbox.route<{ scores: { history: Array<{ id: string }> } }>('GET', 'quiz', { query: { id: quiz.id } });
+    return view.scores.history.map((attempt) => attempt.id);
+  };
+  await sandbox.route('DELETE', 'practice', { query: { id: quiz.id, attempt: first.attempt.id } });
+  assert.equal((await history()).length, 3);
+  await assert.rejects(sandbox.route('DELETE', 'practice', { query: { id: quiz.id, attempt: official.attempt.id } }), /no practice attempt/);
+  await sandbox.route('DELETE', 'practice', { query: { id: quiz.id } });
+  assert.deepEqual(await history(), [official.attempt.id]);
+});
+
+test('a part turned off leaves the lists and takes nothing new, its files kept, and courses keep quizzes on', async () => {
+  interface Overview {
+    features: { courses: boolean; quizzes: boolean; decks: boolean };
+    quizzes: unknown[];
+    decks: unknown[];
+    courses: unknown[];
+  }
+  const turn = (name: string, on: boolean): Promise<unknown> => sandbox.route('PUT', 'feature', { body: { name, on } });
+  const deck = await json<{ path: string }>('academy', 'deck', 'new', 'A deck to hide');
+  await turn('decks', false);
+  const without = await sandbox.route<Overview>('GET', 'overview');
+  assert.equal(without.decks.length, 0);
+  assert.ok(existsSync(path.join(sandbox.root, deck.path)));
+  const refused = await sandbox.run(['academy', 'deck', 'new', 'Another'], { env: { EIDOS_USER: 'ada' } });
+  assert.match(refused.stderr, /decks are off/);
+  await turn('decks', true);
+  await assert.rejects(turn('quizzes', false), /turn courses off first/);
+  await turn('courses', false);
+  await turn('quizzes', false);
+  const neither = await sandbox.route<Overview>('GET', 'overview');
+  assert.deepEqual([neither.quizzes.length, neither.courses.length], [0, 0]);
+  await turn('courses', true);
+  const back = await sandbox.route<Overview>('GET', 'overview');
+  assert.deepEqual(back.features, { courses: true, quizzes: true, decks: true });
+  assert.ok(back.quizzes.length > 0 && back.courses !== undefined);
 });

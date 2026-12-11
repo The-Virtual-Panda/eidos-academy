@@ -16,8 +16,8 @@ The CLI owns the file; the conversation owns the words.
 ```bash
 eidos academy list [--json]
 eidos academy quiz new "<Title>" --draws-from <blueprint id, asset path, or link> [--course <id>] [--place <n>] [--created-by <alias>] [--closed] [--local] [--json]
-eidos academy question add <quiz> [--type <type>] --prompt "<text>" <its answer> --why "<text>" [--context "<text>"] [--image <asset>] [--points <n>] [--reference <ref>] [--json]
-eidos academy question set <quiz> <question> [--type ...] [--prompt ...] [<its answer>] [--why ...] [--context ...] [--image ...] [--points <n>] [--reference ...] [--regenerated] [--json]
+eidos academy question add <quiz> [--type <type>] --prompt "<text>" <its answer> --why "<text>" [--option-why "<n>: <text>"]... [--context "<text>"] [--image <asset>] [--points <n>] [--reference <ref>] [--json]
+eidos academy question set <quiz> <question> [--type ...] [--prompt ...] [<its answer>] [--why ...] [--option-why ...] [--context ...] [--image ...] [--points <n>] [--reference ...] [--regenerated] [--json]
 eidos academy question remove <quiz> <question>
 eidos academy quiz show <quiz> [--json]
 eidos academy quiz set <quiz> [--title ...] [--add-source ...] [--remove-source ...] [--course <id>|""] [--place <n>] [--created-by <alias>] [--add-proctor <alias>] [--remove-proctor <alias>] [--shuffle-questions on|off] [--shuffle-options on|off]
@@ -35,7 +35,7 @@ A question is one of seven types, each with its own answer:
 | `match`                     | `--pair "<left> -> <right>"` two to eight times                                          |
 | `written-answer`            | `--model "<text>"`, the model answer, and `--covers "<text>"`, what a full answer covers |
 
-`--answer` is an option's number, from 1. Every type but a written answer takes `--why`. `--points` is 1 unless set: give more only to a question worth more, a written answer most often. `--context` is shown under the prompt while it is answered (a passage, a hint, or more about what it asks). `--reference` links to where the answer comes from: a blueprint id, with `#<section heading>` or not, an asset path, or a link.
+`--answer` is an option's number, from 1. Every type but a written answer takes `--why`. Multiple choice, true or false, and check all that are true also take `--option-why "2: <text>"`, why that wrong option is wrong, once per option and optional; `--option-why "2:"` takes one out, and giving new `--option`s clears them. `--points` is 1 unless set: give more only to a question worth more, a written answer most often. `--context` is shown under the prompt while it is answered (a passage, a hint, or more about what it asks). `--reference` links to where the answer comes from: a blueprint id, with `#<section heading>` or not, an asset path, or a link.
 
 When you generate questions:
 
@@ -46,7 +46,7 @@ When you generate questions:
 - Check all that are true, put in order, and match count only when all of it is right, so keep them to what the content states plainly.
 - A written answer's model answer is a full answer in a few sentences, and what a full answer covers is the points a grader looks for, one a line.
 - Mix recall (facts, outlines, references) with understanding (why something matters).
-- Always give `--why`: it is shown the moment a person answers.
+- Always give `--why`: it is shown the moment a person answers. Give `--option-why` where a wrong option is a real misunderstanding worth correcting, in one sentence about that option, and leave it out where it would only say the answer is another one.
 - Replacing a question with a different one, use `question set --regenerated`: it takes a new id and counts as not yet seen. Past attempts keep their copy of the old one.
 - `--created-by` is the person you are working for, never yourself.
 

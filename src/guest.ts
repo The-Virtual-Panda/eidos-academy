@@ -127,6 +127,18 @@ function readCopy(text: string): GuestCopy | null {
 
 const percent = (points: number, of: number): number => (of > 0 ? Math.round((points / of) * 100) : 0);
 
+// Why each wrong option the guest picked is wrong, where the quiz says, each named by its option.
+function pickedWrongWhys(question: GuestQuestion, shown: Shown | null, answer: Answer): string[] {
+  const whys = shown?.option_whys;
+  if (!Array.isArray(whys)) return [];
+  const picked = Array.isArray(answer) ? answer : [answer];
+  return picked.flatMap((index) => {
+    if (typeof index !== 'number') return [];
+    const why = whys[index];
+    return why ? [`${question.options[index] ?? ''}: ${why}`] : [];
+  });
+}
+
 const isShown = (value: unknown): value is Shown => typeof value === 'object' && value !== null && typeof (value as Shown).right === 'string';
 
 // What Eidos said when it did not take an answer or an attempt, in words a guest can act on.
@@ -196,12 +208,7 @@ const draw: GuestDraw<HTMLElement> = (root: HTMLElement, eidos: GuestHost) => {
       begin.disabled = required && !name;
       input.addEventListener('input', () => (begin.disabled = required && input!.value.trim() === ''));
       input.addEventListener('keydown', (event) => event.key === 'Enter' && !begin.disabled && begin.click());
-      parts.push(
-        el('label', { class: 'field', for: 'qg-name' }, required ? t('yourName') : t('yourNameOptional')),
-        input,
-        el('p', { class: 'faint' }, t('nameSeen')),
-        el('div', { class: 'gap' }),
-      );
+      parts.push(el('label', { class: 'field', for: 'qg-name' }, required ? t('yourName') : t('yourNameOptional')), input, el('p', { class: 'faint' }, t('nameSeen')), el('div', { class: 'gap' }));
     }
     show(quiz.course ? el('p', { class: 'eyebrow' }, quiz.course) : null, el('h1', { tabindex: '-1', 'data-focus': '' }, quiz.title), about, ...parts, begin);
     if (input) input.focus();
@@ -453,7 +460,7 @@ const draw: GuestDraw<HTMLElement> = (root: HTMLElement, eidos: GuestHost) => {
     const right = result.right === true ? true : result.right === false ? false : null;
     answering.lock(shown, right, answer);
     checked.push({ question, answer, right, shown });
-    feedback.replaceChildren(feedbackOf(question, right, shown));
+    feedback.replaceChildren(feedbackOf(question, right, shown, answer));
     const last = at === order.length - 1;
     const next = button(last ? t('seeResult') : t('nextQuestion'), () => {
       if (last) void finish();
@@ -466,7 +473,7 @@ const draw: GuestDraw<HTMLElement> = (root: HTMLElement, eidos: GuestHost) => {
     next.focus();
   }
 
-  function feedbackOf(question: GuestQuestion, right: boolean | null, shown: Shown | null): HTMLElement {
+  function feedbackOf(question: GuestQuestion, right: boolean | null, shown: Shown | null, answer: Answer): HTMLElement {
     const box = el('div', { class: `feedback ${right === true ? '' : right === false ? 'wrong' : 'wait'}` });
     if (question.type === 'written') {
       box.append(el('b', {}, t('sentToGrade')));
@@ -475,6 +482,7 @@ const draw: GuestDraw<HTMLElement> = (root: HTMLElement, eidos: GuestHost) => {
     } else {
       box.append(el('b', {}, right ? t('correct') : t('notQuite')));
       if (!right && shown?.right) box.append(el('span', {}, t('theAnswer', { answer: shown.right })));
+      for (const why of pickedWrongWhys(question, shown, answer)) box.append(el('span', {}, why));
       if (shown?.why) box.append(el('span', {}, shown.why));
     }
     const reference = shown?.reference;
@@ -506,7 +514,11 @@ const draw: GuestDraw<HTMLElement> = (root: HTMLElement, eidos: GuestHost) => {
     show(
       waiting > 0 ? el('p', { class: 'center' }, el('span', { class: 'pill' }, waiting === 1 ? t('waitingOne') : t('waitingOther', { count: waiting }))) : null,
       el('p', { class: 'score', tabindex: '-1', 'data-focus': '', 'aria-label': t('scoreLabel', { points, of }) }, el('b', {}, String(points)), el('span', {}, t('scoreOf', { of }))),
-      el('p', { class: 'center' }, waiting > 0 ? (name ? t('soFarNamed', { name }) : t('soFar')) : (name ? t('percentNamed', { percent: percent(points, of), name }) : t('percent', { percent: percent(points, of) }))),
+      el(
+        'p',
+        { class: 'center' },
+        waiting > 0 ? (name ? t('soFarNamed', { name }) : t('soFar')) : name ? t('percentNamed', { percent: percent(points, of), name }) : t('percent', { percent: percent(points, of) }),
+      ),
       waiting > 0 ? el('p', { class: 'center faint' }, t('teamGrades')) : null,
       el(
         'ol',
@@ -520,7 +532,8 @@ const draw: GuestDraw<HTMLElement> = (root: HTMLElement, eidos: GuestHost) => {
                 : el('span', { class: 'mark waits', 'aria-label': t('waitingGrade') }, '…');
           const earned = held.right === null ? t('earnedWaiting', { of: held.question.points }) : t('earned', { points: held.right ? held.question.points : 0, of: held.question.points });
           const answerLine = held.right === false && held.shown?.right ? t('answerEarned', { answer: held.shown.right, earned }) : earned;
-          return el('li', {}, mark, el('b', {}, held.question.prompt), el('div', { class: 'detail' }, answerLine));
+          const whys = pickedWrongWhys(held.question, held.shown, held.answer).map((why) => el('div', { class: 'detail' }, why));
+          return el('li', {}, mark, el('b', {}, held.question.prompt), el('div', { class: 'detail' }, answerLine), ...whys);
         }),
       ),
       button(t('takeAgain'), () => start(), 'quiet'),

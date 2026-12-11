@@ -5,44 +5,50 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX, ty
 import { Button, Notice, SaveActions, SaveNotice, SkeletonBar, Stack, useCrumbs, useDirty, useFileChanges, usePluginHost, type Crumb, type Dirty, type PluginHost } from 'eidosmd/page';
 
 export const CSS = `
-.qz { max-width: 880px; margin: 0 auto; padding: 4px 0 56px; font-size: var(--text-body); line-height: 1.6; color: var(--color-fg); }
+.qz { width: 100%; max-width: 880px; margin: 0 auto; padding: 4px 0 56px; font-size: var(--text-body); line-height: 1.6; color: var(--color-fg); }
 .qz a { color: inherit; text-decoration: none; }
 .qz a.qz-link { color: var(--color-accent); }
 .qz a.qz-link:hover { text-decoration: underline; }
-.qz-eyebrow { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; margin-bottom: 12px; border-radius: 999px; background: var(--color-accent-soft); color: var(--color-accent) !important; font-size: var(--text-xs); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-.qz-eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-/* the laptop takes the dot's place on what is kept just for the person */
-.qz-eyebrow.qz-chip-local::before { content: none; }
+.qz-eyebrow { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 4px; color: var(--color-muted) !important; font-size: var(--text-sm); }
+a.qz-eyebrow:hover { color: var(--color-accent) !important; }
 .qz-eyebrow + .qz-eyebrow { margin-left: 8px; }
-.qz-h1 { margin: 0 0 6px; font-size: var(--text-6xl); font-weight: 700; line-height: 1.15; letter-spacing: -.03em; }
+.qz-h1 { margin: 0; font-size: var(--text-4xl); font-weight: 600; line-height: 1.25; }
 .qz-h1 span { color: var(--color-accent); }
-.qz-h2 { margin: 34px 0 12px; font-size: var(--text-3xl); font-weight: 700; letter-spacing: -.02em; }
-.qz-card { min-width: 0; padding: 18px 20px; background: var(--color-raised); border: 1px solid var(--color-line); border-radius: var(--radius-3xl); }
+.qz-h2 { margin: 26px 0 10px; font-size: var(--text-xl); font-weight: 600; }
+.qz-card { min-width: 0; padding: 14px 16px; background: var(--color-raised); border: 1px solid var(--color-line); border-radius: var(--radius-xl); }
+.qz-loading { box-sizing: border-box; padding: 18px 12px; }
 .qz-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .qz-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
-.qz-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 8px 18px; border: 1px solid var(--color-accent); border-radius: 999px; background: var(--color-accent); color: var(--color-on-accent) !important; font: inherit; font-size: var(--text-md); font-weight: 600; white-space: nowrap; cursor: pointer; }
+/* the kit's small button, for a link or a button of the plugin's own */
+.qz-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; box-sizing: border-box; height: 28px; padding: 0 10px; border: 1px solid var(--color-accent); border-radius: var(--radius-control); background: var(--color-accent); color: var(--color-on-accent) !important; font: inherit; font-size: var(--text-sm); line-height: 1; text-decoration: none !important; white-space: nowrap; cursor: pointer; }
 .qz-btn:hover { background: var(--color-accent-strong); border-color: var(--color-accent-strong); }
-.qz-btn.secondary { background: transparent; color: var(--color-accent) !important; }
-.qz-btn.secondary:hover { background: var(--color-accent-soft); border-color: var(--color-accent); }
-.qz-btn:disabled { opacity: .4; cursor: default; }
-.qz-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.qz-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 999px; background: var(--color-hover); color: var(--color-muted); font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
-.qz-badge.accent { background: var(--color-accent-soft); color: var(--color-accent); }
-.qz-badge.good { background: color-mix(in srgb, var(--color-ok) 15%, transparent); color: var(--color-ok); }
-.qz-progress { height: 8px; margin: 10px 0 4px; overflow: hidden; border-radius: 999px; background: var(--color-hover); }
+.qz-btn.secondary { border-color: var(--color-line); background: var(--color-raised); color: var(--color-fg) !important; }
+.qz-btn.secondary:hover:not(:disabled) { border-color: var(--color-line-strong); background: var(--color-hover); }
+/* on a card a dark theme may draw its lines in the card's own color, which would leave a button no edge */
+.qz-card .qz-btn.secondary, td .qz-btn.secondary { border-color: color-mix(in srgb, var(--color-line-strong) 70%, transparent); }
+[data-touch] .qz-btn { height: 44px; padding: 0 14px; font-size: var(--text-base); }
+.qz-btn:disabled { opacity: .5; cursor: default; }
+.qz-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.qz-badge { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 22px; padding: 0 8px; border: 1px solid var(--color-line-strong); border-radius: 999px; color: var(--color-muted); font-size: var(--text-sm); line-height: 1; white-space: nowrap; }
+.qz-badge.accent { border-color: transparent; background: var(--color-accent-soft); color: var(--color-accent); }
+.qz-badge.good { border-color: transparent; background: color-mix(in srgb, var(--color-ok) 14%, transparent); color: var(--color-fg); }
+.qz-progress { height: 6px; margin: 10px 0 4px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--color-line-strong) 55%, transparent); }
 .qz-progress > div { height: 100%; border-radius: 999px; background: var(--color-accent); }
-.qz-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 0 0 18px; }
-.qz-stat { padding: 16px 18px; background: var(--color-raised); border: 1px solid var(--color-line); border-radius: var(--radius-3xl); }
-.qz-stat.hero { background: linear-gradient(160deg, var(--color-accent-soft), var(--color-raised) 70%); border-color: color-mix(in srgb, var(--color-accent) 35%, transparent); }
-.qz-stat-label { color: var(--color-muted); font-size: var(--text-xs); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-.qz-stat-value { margin: 5px 0 3px; font-size: 38px; font-weight: 800; line-height: 1.1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.qz-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 0 0 12px; }
+.qz-stat { padding: 14px 16px; background: var(--color-raised); border: 1px solid var(--color-line); border-radius: var(--radius-xl); }
+.qz-stat.hero { border-color: color-mix(in srgb, var(--color-accent) 50%, transparent); background: var(--color-accent-soft); }
+.qz-stat.hero .qz-stat-value { color: var(--color-accent); }
+.qz-stat-label { color: var(--color-muted); font-size: var(--text-sm); }
+.qz-stat-value { margin: 4px 0 2px; font-size: var(--text-3xl); font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
 .qz-stat-sub { color: var(--color-muted); font-size: var(--text-sm); }
 .qz-up { color: var(--color-ok); font-weight: 600; }
 .qz-down { color: var(--color-error); font-weight: 600; }
 .qz-muted { color: var(--color-muted); }
 .qz-small { font-size: var(--text-sm); }
 .qz-prompt { margin: 20px 0; font-size: var(--text-4xl); font-weight: 700; line-height: 1.35; letter-spacing: -.02em; white-space: pre-wrap; }
-.qz-option { display: block; width: 100%; min-height: 44px; margin-bottom: 10px; padding: 14px 18px; border: 1px solid var(--color-line); border-radius: var(--radius-3xl); background: var(--color-raised); color: var(--color-fg); font: inherit; font-weight: 500; line-height: 1.45; text-align: left; cursor: pointer; }
+.qz-option { display: block; width: 100%; min-height: 44px; margin-bottom: 8px; padding: 12px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-xl); background: var(--color-raised); color: var(--color-fg); font: inherit; line-height: 1.45; text-align: left; cursor: pointer; }
+.qz-option-why { display: block; margin-top: 4px; color: var(--color-muted); font-size: var(--text-sm); font-weight: 400; }
+.qz-option-why-edit { margin: -2px 30px 10px 24px; }
 .qz-option:hover:not(:disabled) { border-color: var(--color-accent); background: var(--color-hover); }
 .qz-option:disabled { cursor: default; }
 .qz-option.on, .qz-option.on:hover:not(:disabled) { border-color: var(--color-accent); background: var(--color-accent-soft); box-shadow: 0 0 0 1px var(--color-accent); }
@@ -56,20 +62,22 @@ export const CSS = `
 .qz-review { padding: 14px 0; border-top: 1px solid var(--color-line); }
 .qz-yes { color: var(--color-ok); font-weight: 700; }
 .qz-no { color: var(--color-error); font-weight: 700; }
-.qz-scroll { overflow-x: auto; }
-.qz-table { width: 100%; border-collapse: collapse; }
-.qz-table th, .qz-table td { padding: 10px 6px; border-bottom: 1px solid var(--color-line); text-align: left; font-variant-numeric: tabular-nums; }
-.qz-table th { color: var(--color-muted); font-size: var(--text-xs); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-.qz-table .num { text-align: right; }
-.qz-table button.qz-rowlink { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
-.qz-table button.qz-rowlink:hover { color: var(--color-accent); }
+button.qz-rowlink { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
+button.qz-rowlink:hover { color: var(--color-accent); }
 .qz-tabs { display: flex; gap: 2px; margin-bottom: 18px; overflow: auto hidden; box-shadow: inset 0 -1px 0 var(--color-line); font-size: var(--text-base); }
 .qz-tab { padding: 8px 12px; border-bottom: 2px solid transparent; color: var(--color-muted) !important; white-space: nowrap; }
 .qz-tab:hover { color: var(--color-fg) !important; }
 .qz-tab[aria-current] { border-color: var(--color-accent); color: var(--color-fg) !important; }
-.qz-props { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 6px 12px; align-items: center; margin: 10px 0 16px; font-size: var(--text-base); }
-.qz-props dt { color: var(--color-muted); }
-.qz-props dd { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; margin: 0; }
+.qz-props { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 6px 0; align-items: start; margin: 18px 0 22px; font-size: var(--text-base); }
+.qz-props dt { color: var(--color-muted); line-height: 28px; }
+.qz-props dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; min-height: 28px; margin: 0; }
+/* every control in the list of properties is one height */
+.qz-props dd > [data-slot=select] { width: 220px; }
+.qz-props dd [aria-haspopup=listbox], .qz-props dd input { box-sizing: border-box; height: 28px; padding-top: 0; padding-bottom: 0; font-size: var(--text-base); }
+.qz-props dd .qz-pill { box-sizing: border-box; height: 28px; padding: 0 10px; border-color: var(--color-line); border-radius: var(--radius-control); background: var(--color-raised); font-size: var(--text-base); }
+.qz-props dd .qz-user { padding-left: 6px; }
+.qz-props dd .qz-avatar, .qz-who .qz-avatar { width: 18px; height: 18px; }
+.qz-who { display: inline-flex; align-items: center; gap: 6px; }
 .qz-pill { display: inline-flex; align-items: center; gap: 4px; max-width: 280px; height: 22px; padding: 0 8px; overflow: hidden; border: 1px solid var(--color-line-strong); border-radius: 11px; background: none; color: inherit; font-size: var(--text-sm); white-space: nowrap; text-overflow: ellipsis; }
 .qz-pill button { padding: 0; border: 0; background: none; color: var(--color-muted); font: inherit; cursor: pointer; }
 .qz-pill button:hover { color: var(--color-fg); }
@@ -93,7 +101,7 @@ export const CSS = `
 .qz-move button { display: flex; align-items: center; justify-content: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--color-muted); cursor: pointer; }
 .qz-move button:hover:not(:disabled) { background: var(--color-hover); color: var(--color-fg); }
 .qz-move button:disabled { opacity: .3; cursor: default; }
-.qz-quiz { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; padding: 14px 16px; }
+.qz-quiz { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 8px; }
 .qz-builder { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
 /* a long list scrolls on its own, held beside the question open */
 .qz-qlist { position: sticky; top: 12px; flex: 1 1 250px; max-width: 320px; max-height: calc(100vh - 120px); overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--color-line); border-radius: var(--radius-xl); }
@@ -108,7 +116,7 @@ export const CSS = `
 .qz-key input[type=radio] { flex: none; width: 16px; height: 16px; accent-color: var(--color-ok); }
 .qz-aux { padding: 0 12px 12px; font-size: var(--text-base); }
 .qz-enroll { margin-bottom: 18px; }
-.qz-head-actions { display: inline-flex; flex: none; align-items: center; gap: 8px; }
+.qz-head-actions { display: inline-flex; flex: none; align-items: center; gap: 6px; }
 .qz-qrow span.qz-badge:last-child { display: inline-flex; flex: none; align-self: flex-start; }
 .qz-qrow .qz-clamp { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .qz-flash { display: flex; flex-direction: column; justify-content: center; gap: 14px; width: 100%; min-height: 300px; margin-top: 18px; padding: 36px 40px; color: var(--color-fg); font: inherit; text-align: center; cursor: pointer; }
@@ -138,40 +146,26 @@ export const CSS = `
 .qz-menu button:disabled:hover { background: none; }
 .qz-menu button small { display: block; max-width: 260px; color: var(--color-faint); font-size: var(--text-sm); white-space: normal; }
 .qz-menu hr { height: 1px; margin: 4px 0; border: 0; background: var(--color-line); }
-.qz-filters { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
-.qz-filters-top { display: flex; align-items: center; gap: 6px; }
-.qz-filters-top > [data-slot=button] { width: 30px; height: 30px; padding: 0; }
-.qz-filters-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.qz-search { position: relative; display: inline-flex; align-items: center; width: 220px; max-width: 100%; }
-.qz-search > svg { position: absolute; left: 10px; color: var(--color-faint); pointer-events: none; }
-.qz-search input { padding: 5px 26px 5px 28px; }
-.qz-search input::-webkit-search-cancel-button { appearance: none; }
-.qz-search[data-set] input { border-color: var(--color-accent); background: var(--color-accent-soft); }
-.qz-search > button { position: absolute; right: 4px; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--color-muted); cursor: pointer; }
-.qz-search > button:hover { background: var(--color-hover); color: var(--color-fg); }
-.qz-dt-wrap { overflow: auto; border: 1px solid var(--color-line); border-radius: var(--radius-xl); background: var(--color-raised); }
-.qz-dt { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--text-base); }
-.qz-dt th { position: sticky; top: 0; z-index: 1; padding: 8px 12px; border-right: 1px solid color-mix(in srgb, var(--color-line) 60%, transparent); border-bottom: 1px solid var(--color-line); background: var(--color-sunken); color: var(--color-faint); font-size: var(--text-xs); font-weight: 500; letter-spacing: .05em; text-align: left; text-transform: uppercase; white-space: nowrap; user-select: none; }
-.qz-dt th:last-child, .qz-dt td:last-child { border-right: 0; }
-.qz-dt th:hover { color: var(--color-fg); }
-.qz-dt th[role=button] { cursor: pointer; }
-.qz-dt-dir { margin-left: 4px; color: var(--color-accent); font-size: var(--text-xs); }
-.qz-dt td { max-width: 380px; padding: 7px 12px; overflow: hidden; border-right: 1px solid color-mix(in srgb, var(--color-line) 60%, transparent); border-bottom: 1px solid var(--color-line); text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; }
-.qz-dt tbody tr:last-child td { border-bottom: 0; }
-.qz-dt tbody tr:hover td { background: var(--color-hover); }
-.qz-dt tbody tr { cursor: pointer; }
-.qz-dt td[data-cell=title] { min-width: 200px; color: var(--color-fg); font-weight: 500; white-space: normal; }
-.qz-dt button.qz-rowlink { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.qz-dt-id { color: var(--color-faint); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 400; }
-.qz-dt-link { color: var(--color-accent); text-decoration: none; }
-.qz-dt-link:hover { text-decoration: underline; }
-.qz-dt td.qz-dt-empty { padding: 22px 12px; color: var(--color-faint); text-align: center; white-space: normal; cursor: default; }
-.qz-pager { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 10px; }
-.qz-pager-steps { display: inline-flex; align-items: center; overflow: hidden; border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-raised); }
-.qz-pager-steps button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.qz-pager-steps button:hover:not(:disabled) { background: var(--color-hover); }
-.qz-pager-steps button:disabled { opacity: .5; cursor: default; }
-.qz-pager-steps span { padding: 0 12px; border-right: 1px solid var(--color-line); border-left: 1px solid var(--color-line); color: var(--color-muted); font-size: var(--text-sm); line-height: 28px; white-space: nowrap; }
+.qz-home-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; margin-bottom: 20px; }
+.qz-home-card { display: flex; flex-direction: column; box-sizing: border-box; min-height: 200px; padding: 16px 18px; font-size: var(--text-base); }
+.qz-home-card > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.qz-home-card h2 { margin: 0; font-size: var(--text-base); font-weight: 600; }
+.qz-home-title { display: block; color: var(--color-fg); font-size: var(--text-md); font-weight: 500; text-decoration: none; }
+.qz-home-title:hover { text-decoration: underline; }
+.qz-home-foot { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 16px; }
+.qz-todo { display: flex; align-items: center; gap: 12px; min-height: 52px; border-top: 1px solid color-mix(in srgb, var(--color-line-strong) 45%, transparent); }
+.qz-todo > span { flex: 1; min-width: 0; }
+.qz-meter { display: flex; align-items: center; gap: 8px; min-width: 150px; }
+.qz-meter > .qz-progress { flex: 1; margin: 0; }
+.qz-meter > span { min-width: 76px; color: var(--color-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.qz-listbar { margin-bottom: 10px; }
+.qz-cell-title { color: var(--color-fg); font-weight: 500; text-decoration: none; }
+.qz-cell-title:hover { text-decoration: underline; }
+.qz-home-tabs button { border-width: 0 0 2px; background: none; font: inherit; cursor: pointer; }
+.qz-home-tabs .qz-tab[aria-selected=true] { border-color: var(--color-accent); color: var(--color-fg) !important; }
+.qz-home-tabs .qz-tab span { margin-left: 6px; color: var(--color-faint); font-family: var(--font-mono); font-size: var(--text-xs); }
+.qz-practice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.qz-practice .qz-actions { margin: 0; }
 .qz-start { display: flex; flex-direction: column; gap: 16px; max-width: 760px; }
 .qz-start-title { margin: 0 0 4px; font-size: var(--text-2xl); font-weight: 600; }
 .qz-steps { display: flex; align-items: center; gap: 2px; margin: 0; padding: 0; overflow-x: auto; list-style: none; }
@@ -196,7 +190,7 @@ export const CSS = `
 .qz-attempt > span:first-child { min-width: 64px; color: var(--color-muted); }
 .qz-attempt button { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; cursor: pointer; }
 .qz-attempt button:hover { text-decoration: underline; }
-.qz-table button.qz-toggle { display: inline-flex; gap: 4px; padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; cursor: pointer; }
+button.qz-toggle { display: inline-flex; gap: 4px; padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; cursor: pointer; }
 .qz-faint { color: var(--color-faint); }
 .qz-block { display: block; }
 .qz-qrow span.qz-qtext:last-child { display: block; flex: 1; min-width: 0; -webkit-line-clamp: unset; }
@@ -245,8 +239,8 @@ button.qz-add { padding: 2px 8px; border: 1px dashed var(--color-line-strong); b
 .qz-pts button.on { background: var(--color-accent); color: var(--color-on-accent); }
 .qz-suggest { margin-top: 12px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--color-accent) 40%, transparent); border-radius: var(--radius-2xl); background: var(--color-accent-soft); }
 .qz-answer { padding: 12px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-2xl); background: var(--color-raised); white-space: pre-wrap; }
-.qz-table button.qz-link { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; font-weight: 500; cursor: pointer; }
-.qz-table .qz-one { max-width: 420px; }
+button.qz-link { padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; font-weight: 500; cursor: pointer; }
+.qz-one { max-width: 420px; }
 .qz-edit { display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
 /* the questions and the quiz's settings stay in view while a long question scrolls */
 .qz-edit-side { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -290,12 +284,38 @@ button.qz-add { padding: 2px 8px; border: 1px dashed var(--color-line-strong); b
 .qz-grade-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 14px; border-top: 1px solid var(--color-line); }
 @media (max-width: 760px) { .qz-edit { grid-template-columns: 1fr; } .qz-edit-side { position: static; } .qz-plist { max-height: 280px; } }
 @media (max-width: 640px) { .qz-tf, .qz-two { grid-template-columns: 1fr; } .qz-select { width: 100%; min-width: 0; } .qz-row-item { flex-wrap: wrap; } .qz-take { padding-top: 12px; } }
-@media (max-width: 760px) { .qz-h1 { font-size: 26px; } .qz-score { font-size: 68px; } .qz-prompt { font-size: var(--text-2xl); } .qz-qlist { position: static; max-width: none; max-height: 320px; } }
+@media (max-width: 760px) { .qz-score { font-size: 68px; } .qz-prompt { font-size: var(--text-2xl); } .qz-qlist { position: static; max-width: none; max-height: 320px; } }
 `;
 
 // The way back over the page. Eidos MD 0.18 has no useCrumbs and reads the way back from the address instead.
 export function useTrail(trail: Crumb[] | null): void {
   useCrumbs?.(trail);
+}
+
+export const Q = (value: string): string => encodeURIComponent(value);
+
+export function pageHref(host: PluginHost, path: string): string {
+  return host.hrefs.page(path);
+}
+
+export const studyHref = (host: PluginHost, query: Record<string, string>): string => `${pageHref(host, 'study')}?${new URLSearchParams(query).toString()}`;
+
+export function Link({ to, className, children, ...rest }: { to: string; className?: string; children: ReactNode; [key: string]: unknown }): JSX.Element {
+  const host = usePluginHost();
+  return (
+    <a
+      href={to}
+      className={className}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        host.navigate(to);
+      }}
+      {...rest}
+    >
+      {children}
+    </a>
+  );
 }
 
 export function Surface({ children }: { children: ReactNode }): JSX.Element {
@@ -377,6 +397,31 @@ export function UserPill({ alias, name, children }: { alias: string; name?: stri
   );
 }
 
+// A person in a table's cell: the same mark and name, with no pill around them.
+export function Who({ alias, name }: { alias: string; name: string | null }): JSX.Element {
+  const shown = name ?? alias;
+  return (
+    <span className="qz-who" title={`@${alias}`}>
+      <span className="qz-avatar" aria-hidden="true">
+        {initialsOf(shown)}
+      </span>
+      {shown}
+    </span>
+  );
+}
+
+// How far through something a person is: a bar, and the count beside it.
+export function Meter({ done, of, label }: { done: number; of: number; label: string }): JSX.Element {
+  return (
+    <span className="qz-meter">
+      <span className="qz-progress" role="progressbar" aria-valuenow={done} aria-valuemin={0} aria-valuemax={of} aria-label={label}>
+        <div style={{ width: `${(done / Math.max(1, of)) * 100}%` }} />
+      </span>
+      <span>{label}</span>
+    </span>
+  );
+}
+
 export interface MenuEntry {
   label: string;
   run: () => void | Promise<void>;
@@ -388,17 +433,19 @@ export interface MenuEntry {
 }
 
 // A row's menu at the pointer, as the page's own is (the kit does not hand a plugin its RowMenu yet).
-// It closes on a pick, a press outside it, or Escape, and the arrow keys walk it.
-export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuEntry[]; onClose: () => void }): JSX.Element {
+// `fromRight` sets its right edge at `x`. It closes on a pick, a press outside it, or Escape, and the arrow keys walk it.
+export function ContextMenu({ x, y, items, onClose, fromRight = false }: { x: number; y: number; items: MenuEntry[]; onClose: () => void; fromRight?: boolean }): JSX.Element {
   const held = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState({ x, y });
+  // measured at the left edge, where nothing narrows it, then moved before it is seen
+  const [at, setAt] = useState({ x: 4, y });
   useLayoutEffect(() => {
     const box = held.current?.getBoundingClientRect();
     if (!box) return;
     // kept on the screen, whichever corner of it the press was in
-    setAt({ x: Math.max(4, Math.min(x, window.innerWidth - box.width - 4)), y: Math.max(4, Math.min(y, window.innerHeight - box.height - 4)) });
+    const left = fromRight ? x - box.width : x;
+    setAt({ x: Math.max(4, Math.min(left, window.innerWidth - box.width - 4)), y: Math.max(4, Math.min(y, window.innerHeight - box.height - 4)) });
     held.current?.querySelector('button')?.focus();
-  }, [x, y]);
+  }, [x, y, fromRight]);
   useEffect(() => {
     const press = (event: MouseEvent): void => {
       if (!held.current?.contains(event.target as Node)) onClose();
@@ -453,7 +500,7 @@ export function LaptopMark(): JSX.Element {
 
 export function Loading(): JSX.Element {
   return (
-    <div className="qz">
+    <div className="qz qz-loading">
       <Stack gap="md">
         <SkeletonBar width={180} height={20} />
         <SkeletonBar width="70%" height={34} />

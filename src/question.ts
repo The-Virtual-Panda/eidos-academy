@@ -36,6 +36,8 @@ export interface Question {
   answer: number | null;
   // every right option; check all that are true takes several
   correct: number[];
+  // why each wrong option is wrong, by the option's place, empty where nobody said; an empty list when none has one
+  option_whys: string[];
   // short answer
   accepted: string[];
   // put in order, in their right order
@@ -61,6 +63,7 @@ export function blankQuestion(id: string, type: QuestionType = 'choice'): Questi
     options: type === 'truefalse' ? [...TRUE_FALSE] : type === 'choice' || type === 'all' ? ['', ''] : [],
     answer: null,
     correct: [],
+    option_whys: [],
     accepted: type === 'short' ? [''] : [],
     items: type === 'order' ? ['', ''] : [],
     pairs:
@@ -164,9 +167,36 @@ export function normalizeQuestion(question: Partial<Question> & { id: string }):
   if (type === 'choice' || type === 'truefalse') next.correct = next.correct.slice(0, 1);
   next.correct = [...new Set(next.correct)].filter((index) => index >= 0 && index < next.options.length).sort((a, b) => a - b);
   next.answer = next.correct[0] ?? null;
+  next.option_whys = keptWhys(next);
   next.points = Number.isInteger(next.points) && next.points > 0 ? next.points : 1;
   for (const key of ['prompt', 'context', 'image', 'model', 'covers', 'why', 'reference'] as const) if (typeof next[key] !== 'string') next[key] = '';
   return next;
+}
+
+// The whys of a question's wrong options, one for each option; a right one's reason is the question's own why.
+function keptWhys(question: Question): string[] {
+  const given = Array.isArray(question.option_whys) ? question.option_whys : [];
+  const whys = question.options.map((_, index) => {
+    const why = given[index];
+    return typeof why === 'string' && !question.correct.includes(index) ? why.trim() : '';
+  });
+  return whys.some(Boolean) ? whys : [];
+}
+
+// Why an option is wrong, or empty when it is right or nobody said.
+export function wrongWhy(question: Question, index: number): string {
+  if (question.correct.includes(index)) return '';
+  return (question.option_whys?.[index] ?? '').trim();
+}
+
+// The whys of the wrong options a person picked, each with the option it is about.
+export function pickedWhys(question: Question, response: Response): Array<{ option: string; why: string }> {
+  const picked = Array.isArray(response) ? response : [response];
+  return picked.flatMap((index) => {
+    if (typeof index !== 'number') return [];
+    const why = wrongWhy(question, index);
+    return why ? [{ option: question.options[index] ?? '', why }] : [];
+  });
 }
 
 // ---- answering a question --------------------------------------------------------------

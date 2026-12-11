@@ -22,25 +22,72 @@ import {
   Seg,
   SegItem,
   Select,
+  SettingRow,
   SkeletonBar,
   Stack,
+  Switch,
+  Table,
+  TableEmpty,
+  TableWrap,
+  Td,
   Text,
   Textarea,
+  Th,
+  Tr,
   useOpen,
   usePluginHost,
   type AgentPageApi,
   type PagePlugin,
   type PluginHost,
 } from 'eidosmd/page';
-import { asPercent, ContextMenu, Delta, DraftActions, DraftNotice, Failed, formatDate, HelpMark, KIT_DRAFTS, LaptopMark, Loading, Stat, Surface, useAct, useData, useDraft, UserPill, useTrail, type MenuEntry } from './page-kit.tsx';
+import {
+  asPercent,
+  ContextMenu,
+  Delta,
+  DraftActions,
+  DraftNotice,
+  Failed,
+  formatDate,
+  HelpMark,
+  KIT_DRAFTS,
+  LaptopMark,
+  Link,
+  Loading,
+  pageHref,
+  Q,
+  Stat,
+  studyHref,
+  Surface,
+  useAct,
+  useData,
+  useDraft,
+  UserPill,
+  useTrail,
+  type MenuEntry,
+} from './page-kit.tsx';
+import { HomeBody } from './page-home.tsx';
 import type { Attempt, AttemptKind, GuestName, AttemptMode, Card, Comparison, Course, CourseProgress, Deck, DeckProgress, GradeMark, MyScores, PersonResult, Quiz, StudyMode } from './model.ts';
 import { dragRow } from './drag.ts';
 import { PAGE_STRINGS } from './page-strings.ts';
-import { answerText, blankQuestion, isRight, QUESTION_TYPE_NAMES, QUESTION_TYPES, referenceLink, responseText, TRUE_FALSE, type Question, type QuestionType, type Response } from './question.ts';
+import {
+  answerText,
+  blankQuestion,
+  isRight,
+  QUESTION_TYPE_NAMES,
+  pickedWhys,
+  QUESTION_TYPES,
+  referenceLink,
+  responseText,
+  TRUE_FALSE,
+  type Question,
+  type QuestionType,
+  type Response,
+  wrongWhy,
+} from './question.ts';
 
 // ---- what the routes answer ------------------------------------------------------------
 
-interface Row_ {
+export interface Row_ {
   id: string;
   title: string;
   path: string;
@@ -54,12 +101,15 @@ interface Row_ {
   status: 'open' | 'closed';
   best: number | null;
   waiting: boolean;
+  last_taken: string | null;
+  missed: number;
+  to_grade: number;
   may_edit: boolean;
   may_manage: boolean;
   // kept just for the person, on this machine (Academy REQ76)
   local: boolean;
 }
-interface DeckRow_ {
+export interface DeckRow_ {
   id: string;
   title: string;
   path: string;
@@ -79,13 +129,17 @@ interface DeckRow_ {
   may_manage: boolean;
   local: boolean;
 }
-interface Overview {
+export interface Overview {
   me: { name: string; alias: string | null; owner: boolean } | null;
   folder: string;
+  // the parts of Academy the project has on
+  features: { courses: boolean; quizzes: boolean; decks: boolean };
   quizzes: Row_[];
   decks: DeckRow_[];
   quizzes_left: { folder: string | null; quizzes: number; results: number; may_move: boolean } | null;
-  courses: Array<{ id: string; title: string; created_by: string | null; enrolled: boolean; may_edit: boolean; local: boolean }>;
+  courses: Array<{ id: string; title: string; created_by: string | null; created_by_name: string | null; enrolled: boolean; may_edit: boolean; local: boolean }>;
+  // whether the person can take a shared quiz officially and enroll
+  may_sign: boolean;
 }
 interface QuizView {
   quiz: Quiz;
@@ -97,6 +151,8 @@ interface QuizView {
   of: number;
   may: { edit: boolean; manage: boolean; results: boolean; take_official: boolean; official_why: string | null; keep: boolean; keep_why: string | null };
   scores: MyScores;
+  // everyone's latest official attempts, as totals; null on a local quiz
+  everyone: { average: number | null; people: number } | null;
   practice: { missed: string[]; unseen: string[] };
   whole_quiz: string[];
   references: Array<{ id: string; title: string; rel: string; sections: string[] }>;
@@ -200,8 +256,6 @@ interface KeepView {
   may_study: boolean;
 }
 
-const Q = (value: string): string => encodeURIComponent(value);
-
 // True and False stay as the quiz's file has them; the page says them in the person's language.
 function trueFalseWord(t: PluginHost['t'], option: string): string {
   return option === TRUE_FALSE[0] ? t('true') : option === TRUE_FALSE[1] ? t('false') : option;
@@ -227,28 +281,6 @@ function responseWords(t: PluginHost['t'], question: Question, response: Respons
   if (question.type === 'truefalse') return trueFalseWord(t, responseText(question, response));
   if (question.type === 'all' && !(Array.isArray(response) && response.length > 0)) return t('nothingChecked');
   return responseText(question, response);
-}
-
-function pageHref(host: PluginHost, path: string): string {
-  return host.hrefs.page(path);
-}
-
-function Link({ to, className, children, ...rest }: { to: string; className?: string; children: ReactNode; [key: string]: unknown }): JSX.Element {
-  const host = usePluginHost();
-  return (
-    <a
-      href={to}
-      className={className}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-        event.preventDefault();
-        host.navigate(to);
-      }}
-      {...rest}
-    >
-      {children}
-    </a>
-  );
 }
 
 // ---- kept just for the person, and shared with the project (Academy REQ76, REQ80) ----
@@ -279,26 +311,73 @@ async function keepJustForMe(host: PluginHost, act: Act, thing: { kind: 'quiz' |
   return act(failed, () => host.post(`keep-just-for-me?id=${Q(thing.id)}`));
 }
 
-// A page header's ⋯: what a quiz, a deck, or a course offers beyond its buttons, opened under it.
-function HeadMenu({ items }: { items: MenuEntry[] }): JSX.Element | null {
-  const { t } = usePluginHost();
-  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
-  if (items.length === 0) return null;
+// A button whose menu opens under it, the menu's right edge on the button's.
+function MenuUnder({ items, label, primary, children }: { items: MenuEntry[]; label?: string; primary?: boolean; children: ReactNode }): JSX.Element {
+  const [under, setUnder] = useState<{ x: number; y: number } | null>(null);
   return (
     <>
       <Button
         size="sm"
-        aria-label={t('more')}
-        title={t('more')}
+        variant={primary ? 'primary' : 'default'}
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={under !== null}
         onClick={(event: { currentTarget: HTMLElement }) => {
           const box = event.currentTarget.getBoundingClientRect();
-          setAt({ x: box.right - 240, y: box.bottom + 4 });
+          setUnder({ x: box.right, y: box.bottom + 4 });
         }}
       >
-        ⋯
+        {children}
       </Button>
-      {at && <ContextMenu x={at.x} y={at.y} items={items} onClose={() => setAt(null)} />}
+      {under && <ContextMenu x={under.x} y={under.y} fromRight items={items} onClose={() => setUnder(null)} />}
     </>
+  );
+}
+
+// A page header's ⋯: what a quiz, a deck, or a course offers beyond its buttons.
+function HeadMenu({ items }: { items: MenuEntry[] }): JSX.Element | null {
+  const { t } = usePluginHost();
+  if (items.length === 0) return null;
+  return (
+    <MenuUnder items={items} label={t('more')}>
+      ⋯
+    </MenuUnder>
+  );
+}
+
+// New, over the parts of Academy the project has on; with one part on, its own button.
+function NewMenu({ items }: { items: MenuEntry[] }): JSX.Element | null {
+  const { t } = usePluginHost();
+  const only = items[0];
+  if (!only) return null;
+  if (items.length === 1)
+    return (
+      <Button size="sm" variant="primary" onClick={only.run}>
+        {only.label}
+      </Button>
+    );
+  return (
+    <MenuUnder items={items} primary>
+      {t('new')}
+      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 6l4 4 4-4" />
+      </svg>
+    </MenuUnder>
+  );
+}
+
+// Whether a quiz or a deck is open, which those who may edit it pick; one with nothing in it yet can't be opened.
+function StatusField({ status, editable, openable, onChange }: { status: 'open' | 'closed'; editable: boolean; openable: boolean; onChange: (status: 'open' | 'closed') => void }): JSX.Element {
+  const { t } = usePluginHost();
+  if (!editable) return <span className={`qz-badge${status === 'open' ? ' good' : ''}`}>{status === 'open' ? t('statusOpen') : t('closed')}</span>;
+  return (
+    <Select aria-label={t('status')} value={status} onChange={(event: { target: HTMLSelectElement }) => onChange(event.target.value === 'open' ? 'open' : 'closed')}>
+      <option value="open" disabled={!openable}>
+        {t('statusOpen')}
+      </option>
+      <option value="closed">{t('closed')}</option>
+    </Select>
   );
 }
 
@@ -438,24 +517,23 @@ function regenerateCardText(deck: Deck, card: Card): string {
 
 // ---- the activity ----------------------------------------------------------------------------
 
-// What Created by me lists: the quizzes a person made, and the quizzes of the courses they made.
-function isMine(row: { created_by: string | null; course: string | null }, overview: Overview): boolean {
-  const alias = overview.me?.alias ?? null;
-  if (alias === null) return false;
-  return row.created_by === alias || overview.courses.some((course) => course.id === row.course && course.created_by === alias);
-}
+const ALL_ON: Overview['features'] = { courses: true, quizzes: true, decks: true };
 
 function Sidebar(): JSX.Element {
   const host = usePluginHost();
   const { t } = host;
   const { data } = useData<Overview>('overview');
   const [making, setMaking] = useState<'quiz' | 'deck' | 'course' | null>(null);
-  const alias = data?.me?.alias ?? null;
+  // the quiz whose flashcards are being made
+  const [cardsFrom, setCardsFrom] = useState<Row_ | null>(null);
   const quizzes = data?.quizzes ?? [];
   const decks = data?.decks ?? [];
   const courses = data?.courses ?? [];
-  const enrolled = courses.filter((course) => course.enrolled);
-  const here = typeof window === 'undefined' ? '' : window.location.pathname + window.location.search;
+  const features = data?.features ?? ALL_ON;
+  const isEmpty = data !== null && quizzes.length === 0 && decks.length === 0 && courses.length === 0;
+  const here = typeof window === 'undefined' ? '' : window.location.pathname;
+  // a page is the same whatever tab or filters its address holds
+  const samePage = (a: string, b: string): boolean => a.replace(/\/$/, '') === b.replace(/\/$/, '');
   const act = useAct();
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
   const opens = (items: MenuEntry[]) => (event: { clientX: number; clientY: number; preventDefault: () => void }) => {
@@ -467,6 +545,7 @@ function Sidebar(): JSX.Element {
   const newQuiz: MenuEntry = { label: t('newQuiz'), run: () => setMaking('quiz') };
   const newCourse: MenuEntry = { label: t('newCourse'), run: () => setMaking('course') };
   const newDeck: MenuEntry = { label: t('newDeck'), run: () => setMaking('deck') };
+  const newOnes = [...(features.quizzes ? [newQuiz] : []), ...(features.decks ? [newDeck] : []), ...(features.courses ? [newCourse] : [])].map((item, index) => ({ ...item, rule: index === 0 }));
   const rename = (what: 'quiz' | 'deck' | 'course', title: string, route: string): MenuEntry => ({
     label: t('rename'),
     run: async () => {
@@ -552,6 +631,7 @@ function Sidebar(): JSX.Element {
             },
           ]
         : []),
+      ...(features.decks && row.may_edit && row.questions > 0 ? [{ label: t('makeFlashcards'), run: () => setCardsFrom(row) }] : []),
       ...across('quiz', row, row.may_manage),
       ...(row.may_edit ? [rename('quiz', row.title, `quiz?id=${Q(row.id)}`)] : []),
       ...(row.may_manage
@@ -608,7 +688,7 @@ function Sidebar(): JSX.Element {
       key={to}
       href={to}
       onContextMenu={opens(items)}
-      active={here.replace(/\/(?=\?|$)/, '') === to.replace(/\/(?=\?|$)/, '')}
+      active={samePage(here, to)}
       onClick={(event: { preventDefault: () => void }) => {
         event.preventDefault();
         host.navigate(to);
@@ -640,93 +720,33 @@ function Sidebar(): JSX.Element {
         <NavHead>
           <b>{t('academy')}</b>
         </NavHead>
-        {entry(t('getStarted'), pageHref(host, 'start'), [go(t('open'), pageHref(host, 'start'))])}
+        {isEmpty && entry(t('getStarted'), pageHref(host, 'start'), [go(t('open'), pageHref(host, 'start'))])}
+        {data !== null && !isEmpty && entry(t('home'), root, [go(t('open'), root), ...newOnes])}
         {decks.length > 0 && entry(t('keepStudying'), pageHref(host, 'keep-studying'), [go(t('open'), pageHref(host, 'keep-studying')), go(t('studyAcrossDecks'), pageHref(host, 'study'))])}
-        {(quizzes.length > 0 || decks.length > 0 || courses.length > 0) && entry(t('everything'), root, [go(t('open'), root), { ...newQuiz, rule: true }, newDeck, newCourse], quizzes.length + decks.length)}
-        {data &&
-          alias !== null &&
-          courses.some((course) => course.created_by === alias) &&
-          entry(
-            t('createdByMe'),
-            `${root}?show=mine`,
-            [go(t('open'), `${root}?show=mine`), { ...newQuiz, rule: true }, newDeck, newCourse],
-            [...quizzes, ...decks].filter((row) => isMine(row, data)).length,
-          )}
-        {enrolled.length > 0 && entry(t('myCourses'), pageHref(host, 'my-courses'), [go(t('open'), pageHref(host, 'my-courses'))], enrolled.length)}
         {data && (
           <>
-            {group(t('courses'), 'course')}
+            {features.courses && group(t('courses'), 'course')}
             {courses.map((course) => {
-              const inCourse = quizzes.filter((row) => row.course === course.id);
-              const decksIn = decks.filter((row) => row.course === course.id).length;
-              return entry(
-                course.title,
-                pageHref(host, `course/${Q(course.id)}`),
-                courseMenu(course),
-                course.enrolled || course.local ? `${inCourse.filter((row) => row.best !== null).length}/${inCourse.length}` : inCourse.length + decksIn,
-                course.local,
-              );
+              const held = quizzes.filter((row) => row.course === course.id).length + decks.filter((row) => row.course === course.id).length;
+              return entry(course.title, pageHref(host, `course/${Q(course.id)}`), courseMenu(course), held, course.local);
             })}
-            {group(t('quizzes'), 'quiz')}
-            {quizzes.filter((row) => row.course === null).map((row) => entry(row.title, pageHref(host, `quiz/${Q(row.id)}`), quizMenu(row), undefined, row.local))}
-            {group(t('decks'), 'deck')}
-            {decks.filter((row) => row.course === null).map((row) => entry(row.title, pageHref(host, `deck/${Q(row.id)}`), deckMenu(row), undefined, row.local))}
+            {features.quizzes && group(t('quizzes'), 'quiz')}
+            {quizzes.map((row) => entry(row.title, pageHref(host, `quiz/${Q(row.id)}`), quizMenu(row), undefined, row.local))}
+            {features.decks && group(t('decks'), 'deck')}
+            {decks.map((row) => entry(row.title, pageHref(host, `deck/${Q(row.id)}`), deckMenu(row), undefined, row.local))}
           </>
         )}
       </Nav>
       {making === 'quiz' && <NewQuiz onClose={() => setMaking(null)} courses={courses} draws={[]} course={null} />}
       {making === 'deck' && <NewDeck onClose={() => setMaking(null)} courses={courses} quizzes={quizzes} draws={[]} course={null} fromQuiz={null} />}
       {making === 'course' && <NewCourse onClose={() => setMaking(null)} />}
+      {cardsFrom && <NewDeck onClose={() => setCardsFrom(null)} courses={courses} quizzes={quizzes} draws={cardsFrom.draws_from} course={cardsFrom.course} fromQuiz={cardsFrom.id} />}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
     </Surface>
   );
 }
 
 // ---- the list ---------------------------------------------------------------------------------
-
-type SortKey = 'title' | 'course' | 'size' | 'created_by' | 'you';
-
-// A quiz or a deck as the list shows it.
-interface ListRow {
-  kind: 'quiz' | 'deck';
-  id: string;
-  title: string;
-  course: string | null;
-  course_title: string | null;
-  place: number | null;
-  draws_from: string[];
-  size: number;
-  size_label: string;
-  created_by: string | null;
-  created_by_name: string | null;
-  status: 'open' | 'closed';
-  // what the person has: their best on a quiz, the share of a deck they have learned
-  you: number;
-  you_label: string | null;
-  local: boolean;
-}
-
-// A quiz a person has no settled score on yet but has an answer waiting for a grade says waitingForGrade.
-function listRows(t: PluginHost['t'], overview: Overview): ListRow[] {
-  return [
-    ...overview.quizzes.map((row) => ({
-      kind: 'quiz' as const,
-      ...row,
-      size: row.questions,
-      size_label: t(row.questions === 1 ? 'questionCountOne' : 'questionCount', { n: row.questions }),
-      you: row.best ?? -1,
-      you_label: row.best !== null ? t('bestPercent', { percent: asPercent(row.best) }) : row.waiting ? t('waitingForGrade') : null,
-    })),
-    ...overview.decks.map((row) => ({
-      kind: 'deck' as const,
-      ...row,
-      size: row.cards,
-      size_label: t(row.cards === 1 ? 'cardCountOne' : 'cardCount', { n: row.cards }),
-      you: row.cards === 0 || row.learned + row.learning === 0 ? -1 : row.learned / row.cards,
-      you_label: row.learned + row.learning === 0 ? null : t('learnedOf', { learned: row.learned, of: row.cards }),
-    })),
-  ];
-}
 
 // What the Quizzes plugin left, offered to the project's owners in one step.
 function QuizzesLeft({ left, reload }: { left: NonNullable<Overview['quizzes_left']>; reload: () => void }): JSX.Element {
@@ -784,278 +804,47 @@ function QuizzesLeft({ left, reload }: { left: NonNullable<Overview['quizzes_lef
   );
 }
 
-const PAGE_SIZES = [25, 50, 100, 250];
+// Sends an older address of My courses on to the home's courses.
+function ToCourses(): JSX.Element {
+  const host = usePluginHost();
+  useEffect(() => host.navigate(`${pageHref(host, '')}?tab=courses`, { replace: true }), [host]);
+  return <Loading />;
+}
 
-function QuizList({ show }: { show: string | null }): JSX.Element {
+// The home: Get started until the project has something, then what to pick up and the tables.
+function HomePage({ tab }: { tab: string | null }): JSX.Element {
   const host = usePluginHost();
   const { t } = host;
   const { data, error, reload } = useData<Overview>('overview');
-  const [search, setSearch] = useState('');
-  const [course, setCourse] = useState('');
-  const [creator, setCreator] = useState('');
-  const [kind, setKind] = useState('');
-  const [sort, setSort] = useState<{ key: SortKey; turned: boolean } | null>(null);
-  const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(50);
   const [making, setMaking] = useState<'quiz' | 'deck' | 'course' | null>(null);
   useTrail(null);
-  // nothing to list: the landing page is Get started, on its own address so writing its first file never takes it away
   const nothing = data !== null && data.quizzes.length === 0 && data.decks.length === 0 && data.courses.length === 0 && data.quizzes_left === null;
+  // Get started is on its own address, so writing its first file never takes it away
   useEffect(() => {
-    if (nothing && show === null) host.navigate(pageHref(host, 'start'), { replace: true });
-  }, [host, nothing, show]);
-
-  const rows = useMemo(() => {
-    if (!data) return [];
-    const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-    const kept = listRows(t, data).filter((row) => {
-      if (show === 'mine' && !isMine(row, data)) return false;
-      if (kind && row.kind !== kind) return false;
-      if (course && (course === 'oneoff' ? row.course !== null : row.course !== course)) return false;
-      if (creator && row.created_by !== creator) return false;
-      const held = `${row.id} ${row.title} ${row.course_title ?? ''} ${row.draws_from.join(' ')} ${row.created_by ?? ''} ${row.created_by_name ?? ''}`.toLowerCase();
-      return words.every((word) => held.includes(word));
-    });
-    if (!sort) return kept;
-    const value = (row: ListRow): string | number =>
-      sort.key === 'course' ? `${row.course_title ?? '~'} ${row.place ?? 0}` : sort.key === 'you' ? row.you : sort.key === 'size' ? row.size : (row[sort.key] ?? '');
-    const ordered = [...kept].sort((a, b) => {
-      const [left, right] = [value(a), value(b)];
-      return typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right));
-    });
-    return sort.turned ? ordered.reverse() : ordered;
-  }, [data, search, course, creator, kind, sort, show, t]);
-
-  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
-  const at = Math.min(page, pages - 1);
-  const shown = rows.slice(at * pageSize, (at + 1) * pageSize);
-  // ← and → page the table, except from a field, a tab, or with a modal over it
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      if (event.metaKey || event.ctrlKey || event.altKey || (event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable], [role="tab"]')) return;
-      if (document.querySelector('[data-slot=backdrop]')) return;
-      if (event.key === 'ArrowLeft' && at > 0) setPage(at - 1);
-      else if (event.key === 'ArrowRight' && at < pages - 1) setPage(at + 1);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [at, pages]);
-
+    if (nothing) host.navigate(pageHref(host, 'start'), { replace: true });
+  }, [host, nothing]);
   if (error) return <Failed message={error} />;
-  if (nothing && show === null) return <Loading />;
-
-  const narrow = <T,>(set: (value: T) => void, value: T): void => {
-    set(value);
-    setPage(0);
-  };
-  const header = (key: SortKey, label: string): JSX.Element => (
-    <th
-      role="button"
-      aria-sort={sort?.key === key ? (sort.turned ? 'descending' : 'ascending') : undefined}
-      onClick={() => setSort(sort?.key !== key ? { key, turned: false } : !sort.turned ? { key, turned: true } : null)}
-    >
-      {label}
-      {sort?.key === key && <span className="qz-dt-dir">{sort.turned ? '↓' : '↑'}</span>}
-    </th>
-  );
-  const creators = [
-    ...new Map([...(data?.quizzes ?? []), ...(data?.decks ?? [])].flatMap((row) => (row.created_by ? [[row.created_by, row.created_by_name ?? row.created_by] as const] : []))).entries(),
+  if (!data || nothing) return <Loading />;
+  const { features } = data;
+  const news: MenuEntry[] = [
+    ...(features.quizzes ? [{ label: t('newQuiz'), run: () => setMaking('quiz') }] : []),
+    ...(features.decks ? [{ label: t('newDeck'), run: () => setMaking('deck') }] : []),
+    ...(features.courses ? [{ label: t('newCourse'), run: () => setMaking('course') }] : []),
   ];
-  const open = (row: ListRow): void => host.navigate(pageHref(host, `${row.kind}/${Q(row.id)}`));
-  const first = rows.length === 0 ? 0 : at * pageSize + 1;
-  const last = Math.min(rows.length, (at + 1) * pageSize);
   return (
     <Surface>
       <Page>
         <PageHead>
-          <Row justify="between" wrap style={{ width: '100%' }}>
-            <Row gap="sm">
-              <PageTitle>{t('academy')}</PageTitle>
-              {data && <Text tone="faint">{rows.length}</Text>}
-            </Row>
-            <Row gap="sm">
-              <Button onClick={() => setMaking('course')}>{t('newCourse')}</Button>
-              <Button onClick={() => setMaking('deck')}>{t('newDeck')}</Button>
-              <Button variant="primary" onClick={() => setMaking('quiz')}>
-                {t('newQuiz')}
-              </Button>
-            </Row>
+          <Row justify="between" style={{ width: '100%' }}>
+            <PageTitle>{t('academy')}</PageTitle>
+            <NewMenu items={news} />
           </Row>
         </PageHead>
-        {data?.quizzes_left && <QuizzesLeft left={data.quizzes_left} reload={reload} />}
-        <div className="qz-filters">
-          <div className="qz-filters-top">
-            <span className="qz-search" data-set={search !== '' || undefined}>
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
-                <circle cx="7" cy="7" r="4.5" />
-                <path d="M10.5 10.5L14 14" />
-              </svg>
-              <Input
-                type="search"
-                aria-label={t('searchQuizzesAndDecks')}
-                placeholder={t('search')}
-                value={search}
-                onChange={(event: { target: HTMLInputElement }) => narrow(setSearch, event.target.value)}
-                onKeyDown={(event: { key: string; currentTarget: HTMLInputElement }) => event.key === 'Escape' && event.currentTarget.blur()}
-              />
-              {search !== '' && (
-                <button type="button" aria-label={t('clearSearch')} onClick={() => narrow(setSearch, '')}>
-                  ×
-                </button>
-              )}
-            </span>
-            <Button size="icon" aria-label={t('refresh')} title={t('refresh')} onClick={reload}>
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M13 3.5v3h-3M3 12.5v-3h3" />
-                <path d="M12.6 6.5A5 5 0 0 0 3.6 5.2M3.4 9.5a5 5 0 0 0 9 1.3" />
-              </svg>
-            </Button>
-          </div>
-          <div className="qz-filters-row">
-            <Select filter aria-label={t('filterKind')} value={kind} onChange={(event: { target: HTMLSelectElement }) => narrow(setKind, event.target.value)}>
-              <option value="">{t('filterKind')}</option>
-              <option value="quiz">{t('quizzes')}</option>
-              <option value="deck">{t('decks')}</option>
-            </Select>
-            <Select filter aria-label={t('course')} value={course} onChange={(event: { target: HTMLSelectElement }) => narrow(setCourse, event.target.value)}>
-              <option value="">{t('course')}</option>
-              {(data?.courses ?? []).map((held) => (
-                <option key={held.id} value={held.id}>
-                  {held.title}
-                </option>
-              ))}
-              <option value="oneoff">{t('oneOff')}</option>
-            </Select>
-            <Select filter aria-label={t('createdBy')} value={creator} onChange={(event: { target: HTMLSelectElement }) => narrow(setCreator, event.target.value)}>
-              <option value="">{t('createdBy')}</option>
-              {creators.map(([alias, name]) => (
-                <option key={alias} value={alias}>
-                  {name}
-                </option>
-              ))}
-            </Select>
-            {(search !== '' || course !== '' || creator !== '' || kind !== '') && (
-              <Button
-                size="sm"
-                variant="quiet"
-                onClick={() => {
-                  setSearch('');
-                  setCourse('');
-                  setCreator('');
-                  setKind('');
-                  setPage(0);
-                }}
-              >
-                {t('clear')}
-              </Button>
-            )}
-          </div>
-        </div>
-        <div className="qz-dt-wrap" data-slot="table-wrap">
-          <table className="qz-dt">
-            <thead>
-              <tr>
-                {header('title', t('title'))}
-                {header('course', t('course'))}
-                <th>{t('drawsFrom')}</th>
-                {header('size', t('size'))}
-                {header('created_by', t('createdBy'))}
-                {header('you', t('you'))}
-              </tr>
-            </thead>
-            <tbody>
-              {!data &&
-                [0, 1, 2, 3, 4, 5].map((row) => (
-                  <tr key={row}>
-                    {[0, 1, 2, 3, 4, 5].map((cell) => (
-                      <td key={cell}>
-                        <SkeletonBar width={cell === 0 ? 180 : 70} height={12} />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              {shown.map((row) => (
-                <tr
-                  key={`${row.kind}/${row.id}`}
-                  onClick={(event) => {
-                    if (!(event.target as HTMLElement).closest('a, button')) open(row);
-                  }}
-                >
-                  <td data-cell="title">
-                    <button className="qz-rowlink" onClick={() => open(row)}>
-                      {row.title}
-                    </button>
-                    {row.kind === 'deck' && (
-                      <>
-                        {' '}
-                        <Badge>{t('deck')}</Badge>
-                      </>
-                    )}
-                    {row.local && (
-                      <>
-                        {' '}
-                        <Badge>
-                          <span className="qz-chip-local">
-                            <LaptopMark /> {t('local')}
-                          </span>
-                        </Badge>
-                      </>
-                    )}
-                    {row.status === 'closed' && (
-                      <>
-                        {' '}
-                        <Badge>{t('closed')}</Badge>
-                      </>
-                    )}
-                    <div className="qz-dt-id">{row.id}</div>
-                  </td>
-                  <td>
-                    {row.course ? (
-                      <Link className="qz-dt-link" to={pageHref(host, `course/${Q(row.course)}`)}>
-                        {row.course_title} · {row.place}
-                      </Link>
-                    ) : (
-                      <Text tone="faint">{t('oneOff')}</Text>
-                    )}
-                  </td>
-                  <td>{row.draws_from.join(', ') || <Text tone="faint">{t('nothingYet')}</Text>}</td>
-                  <td>{row.size_label}</td>
-                  <td>{row.created_by ? <UserPill alias={row.created_by} name={row.created_by_name} /> : <Text tone="faint">{t('unknown')}</Text>}</td>
-                  <td>{row.you_label === null ? <Text tone="faint">{t('notYet')}</Text> : row.you_label}</td>
-                </tr>
-              ))}
-              {data && rows.length === 0 && (
-                <tr>
-                  <td className="qz-dt-empty" colSpan={6}>
-                    {data.quizzes.length + data.decks.length === 0 ? t('listEmpty') : t('listNoMatch')}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        <div className="qz-pager">
-          <Select aria-label={t('rowsPerPage')} value={String(pageSize)} onChange={(event: { target: HTMLSelectElement }) => narrow(setPageSize, Number(event.target.value))}>
-            {PAGE_SIZES.map((size) => (
-              <option key={size} value={String(size)}>
-                {t('perPage', { n: size })}
-              </option>
-            ))}
-          </Select>
-          <span className="qz-pager-steps">
-            <button type="button" aria-label={t('previousPage')} disabled={at === 0} onClick={() => setPage(at - 1)}>
-              ‹
-            </button>
-            <span>{rows.length === 0 ? t('noRows') : t('pageRange', { first, last, total: rows.length })}</span>
-            <button type="button" aria-label={t('nextPage')} disabled={at >= pages - 1} onClick={() => setPage(at + 1)}>
-              ›
-            </button>
-          </span>
-        </div>
+        {data.quizzes_left && <QuizzesLeft left={data.quizzes_left} reload={reload} />}
+        <HomeBody overview={data} asked={tab} reload={reload} />
       </Page>
-      {making === 'quiz' && <NewQuiz onClose={() => setMaking(null)} courses={data?.courses ?? []} draws={[]} course={null} />}
-      {making === 'deck' && <NewDeck onClose={() => setMaking(null)} courses={data?.courses ?? []} quizzes={data?.quizzes ?? []} draws={[]} course={null} fromQuiz={null} />}
+      {making === 'quiz' && <NewQuiz onClose={() => setMaking(null)} courses={data.courses} draws={[]} course={null} />}
+      {making === 'deck' && <NewDeck onClose={() => setMaking(null)} courses={data.courses} quizzes={data.quizzes} draws={[]} course={null} fromQuiz={null} />}
       {making === 'course' && <NewCourse onClose={() => setMaking(null)} />}
     </Surface>
   );
@@ -1419,9 +1208,13 @@ function GetStarted(): JSX.Element {
   const host = usePluginHost();
   const { t } = host;
   const { data: picks } = useData<Pickable>('pickable');
+  const { data: overview } = useData<Overview>('overview');
+  const features = overview?.features ?? ALL_ON;
   const hasAgent = agentOf(host) !== undefined;
   const [screen, setScreen] = useState<StartScreen>('what');
-  const [making, setMaking] = useState<'quiz' | 'deck' | 'course'>('quiz');
+  const [picked, setMaking] = useState<'quiz' | 'deck' | 'course'>('quiz');
+  // decks are all there is to make where quizzes are off
+  const making = features.quizzes ? picked : 'deck';
   const [courseTitle, setCourseTitle] = useState('');
   const [description, setDescription] = useState('');
   const [title, setTitle] = useState('');
@@ -1483,9 +1276,9 @@ function GetStarted(): JSX.Element {
           {failure && <Notice tone="error">{failure}</Notice>}
           {screen === 'what' && (
             <div className="qz-tiles" role="radiogroup" aria-label={t('startWhat')}>
-              <Tile checked={making === 'quiz'} name={t('aQuiz')} hint={t('aQuizHint')} onClick={() => setMaking('quiz')} />
-              <Tile checked={making === 'deck'} name={t('aDeck')} hint={t('aDeckHint')} onClick={() => setMaking('deck')} />
-              <Tile checked={making === 'course'} name={t('aCourse')} hint={t('aCourseHint')} onClick={() => setMaking('course')} />
+              {features.quizzes && <Tile checked={making === 'quiz'} name={t('aQuiz')} hint={t('aQuizHint')} onClick={() => setMaking('quiz')} />}
+              {features.decks && <Tile checked={making === 'deck'} name={t('aDeck')} hint={t('aDeckHint')} onClick={() => setMaking('deck')} />}
+              {features.courses && <Tile checked={making === 'course'} name={t('aCourse')} hint={t('aCourseHint')} onClick={() => setMaking('course')} />}
             </div>
           )}
           {screen === 'what' && <WhoFor local={local} onChange={setLocal} what={making} />}
@@ -1521,18 +1314,11 @@ function GetStarted(): JSX.Element {
                 <Tile
                   checked={way === 'generate'}
                   name={t('generateWithAi')}
-                  hint={
-                    hasAgent ? (what === 'deck' ? t('agentWritesDeck') : t('agentWritesQuiz')) : making === 'deck' ? t('noAgentCards') : t('noAgentQuestions')
-                  }
+                  hint={hasAgent ? (what === 'deck' ? t('agentWritesDeck') : t('agentWritesQuiz')) : making === 'deck' ? t('noAgentCards') : t('noAgentQuestions')}
                   disabled={!hasAgent}
                   onClick={() => setWay('generate')}
                 />
-                <Tile
-                  checked={way === 'write'}
-                  name={t('writeThemMyself')}
-                  hint={making === 'deck' ? t('writeCardsHint') : t('writeQuestionsHint')}
-                  onClick={() => setWay('write')}
-                />
+                <Tile checked={way === 'write'} name={t('writeThemMyself')} hint={making === 'deck' ? t('writeCardsHint') : t('writeQuestionsHint')} onClick={() => setWay('write')} />
               </div>
               {way === 'generate' && (
                 <label>
@@ -1614,55 +1400,6 @@ function StartClosing({ made, deck, course, generate }: { made: string; deck: bo
 
 // ---- my courses ------------------------------------------------------------------------------------
 
-function MyCourses(): JSX.Element {
-  const host = usePluginHost();
-  const { t } = host;
-  const { data, error } = useData<Overview>('overview');
-  useTrail([{ label: t('academy'), href: pageHref(host, '') }, { label: t('myCourses') }]);
-  if (error) return <Failed message={error} />;
-  if (!data) return <Loading />;
-  const enrolled = data.courses.filter((course) => course.enrolled);
-  return (
-    <Surface>
-      <Page>
-        <div className="qz">
-          <h1 className="qz-h1" style={{ marginBottom: 18 }}>
-            {t('myCourses')}
-          </h1>
-          {enrolled.length === 0 && <Empty>{t('notEnrolled')}</Empty>}
-          {enrolled.map((course) => {
-            const quizzes = data.quizzes.filter((row) => row.course === course.id);
-            const taken = quizzes.filter((row) => row.best !== null);
-            const average = taken.length > 0 ? taken.reduce((sum, row) => sum + row.best!, 0) / taken.length : null;
-            return (
-              <div className="qz-card qz-quiz" key={course.id}>
-                <span style={{ flex: '1 1 240px', minWidth: 0 }}>
-                  <Link to={pageHref(host, `course/${Q(course.id)}`)} style={{ display: 'block', fontWeight: 600 }}>
-                    {course.title}
-                  </Link>
-                  <span className="qz-muted qz-small">
-                    {t(average === null ? 'quizzesTaken' : 'quizzesTakenAverage', {
-                      taken: taken.length,
-                      quizzes: t(quizzes.length === 1 ? 'quizCountOne' : 'quizCount', { n: quizzes.length }),
-                      percent: asPercent(average),
-                    })}
-                  </span>
-                  <div className="qz-progress" role="progressbar" aria-valuenow={taken.length} aria-valuemin={0} aria-valuemax={quizzes.length} aria-label={t('progressIn', { title: course.title })}>
-                    <div style={{ width: `${(taken.length / Math.max(1, quizzes.length)) * 100}%` }} />
-                  </div>
-                </span>
-                <Link className="qz-btn secondary" to={pageHref(host, `course/${Q(course.id)}/progress`)}>
-                  {t('seeMyScores')}
-                </Link>
-              </div>
-            );
-          })}
-        </div>
-      </Page>
-    </Surface>
-  );
-}
-
 // ---- a course ---------------------------------------------------------------------------------------
 
 function LinkPills({ links, editable, onChange, label, picks }: { links: string[]; editable: boolean; onChange: (next: string[]) => void; label: string; picks: Pickable | null }): JSX.Element {
@@ -1732,28 +1469,28 @@ function ProgressDetail({ course, person }: { course: string; person: string | n
         <Stat label={t('averageBest')} value={asPercent(progress.average_best)} sub={t('acrossQuizzesTaken')} />
         <Stat
           label={t('lastTaken')}
-          value={<span style={{ fontSize: 26 }}>{formatDate(progress.last_taken)}</span>}
+          value={formatDate(progress.last_taken)}
           sub={data.enrolled_since === null ? t('onThisMachine') : data.mine ? t('enrolledOn', { date: formatDate(data.enrolled_since) }) : t('anOfficialAttempt')}
         />
         {data.sessions > 0 && <Stat label={t('studyPlan')} value={t('xOfY', { n: data.sessions_done, of: data.sessions })} sub={t('sessionsDone')} />}
       </div>
-      <div className="qz-scroll">
-        <table className="qz-table">
+      <TableWrap>
+        <Table>
           <thead>
-            <tr>
-              <th>{t('quiz')}</th>
-              <th className="num">{t('best')}</th>
-              <th className="num">{t('latest')}</th>
-              <th className="num">{t('attempts')}</th>
-              <th>{t('lastTaken')}</th>
-            </tr>
+            <Tr>
+              <Th>{t('quiz')}</Th>
+              <Th style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{t('best')}</Th>
+              <Th style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{t('latest')}</Th>
+              <Th style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{t('attempts')}</Th>
+              <Th>{t('lastTaken')}</Th>
+            </Tr>
           </thead>
           <tbody>
             {progress.quizzes.flatMap((row) => {
               const showing = open.includes(row.id);
               return [
-                <tr key={row.id}>
-                  <td>
+                <Tr key={row.id}>
+                  <Td>
                     <span className="qz-badge accent" style={{ marginRight: 8 }}>
                       {row.place}
                     </span>
@@ -1766,10 +1503,12 @@ function ProgressDetail({ course, person }: { course: string; person: string | n
                         <span className="qz-badge">{t('closed')}</span>
                       </>
                     )}
-                  </td>
-                  <td className="num">{row.best !== null ? asPercent(row.best) : <Text tone="faint">{row.waiting ? t('waitingForGrade') : t('notYet')}</Text>}</td>
-                  <td className="num">{row.latest === null ? <Text tone="faint">-</Text> : asPercent(row.latest)}</td>
-                  <td className="num">
+                  </Td>
+                  <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                    {row.best !== null ? asPercent(row.best) : <Text tone="faint">{row.waiting ? t('waitingForGrade') : t('notYet')}</Text>}
+                  </Td>
+                  <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{row.latest === null ? <Text tone="faint">-</Text> : asPercent(row.latest)}</Td>
+                  <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                     {row.attempts === 0 ? (
                       <Text tone="faint">0</Text>
                     ) : (
@@ -1782,13 +1521,13 @@ function ProgressDetail({ course, person }: { course: string; person: string | n
                         {row.attempts} {showing ? '▴' : '▾'}
                       </button>
                     )}
-                  </td>
-                  <td>{row.last_taken ? formatDate(row.last_taken) : <Text tone="faint">-</Text>}</td>
-                </tr>,
+                  </Td>
+                  <Td>{row.last_taken ? formatDate(row.last_taken) : <Text tone="faint">-</Text>}</Td>
+                </Tr>,
                 ...(showing
                   ? [
-                      <tr className="qz-attempts-row" key={`${row.id}/attempts`}>
-                        <td colSpan={5}>
+                      <Tr className="qz-attempts-row" key={`${row.id}/attempts`}>
+                        <Td colSpan={5}>
                           {row.history.map((attempt) => (
                             <div className="qz-attempt" key={attempt.id}>
                               <span>{formatDate(attempt.completed_at)}</span>
@@ -1798,27 +1537,27 @@ function ProgressDetail({ course, person }: { course: string; person: string | n
                               <button onClick={() => setReviewing({ quiz: row.id, attempt: attempt.id })}>{t('reviewAnswers')}</button>
                             </div>
                           ))}
-                        </td>
-                      </tr>,
+                        </Td>
+                      </Tr>,
                     ]
                   : []),
               ];
             })}
-            {progress.quizzes.length === 0 && (
-              <tr>
-                <td colSpan={5}>
-                  <Text tone="muted">{t('courseNoQuizzes')}</Text>
-                </td>
-              </tr>
-            )}
+            {progress.quizzes.length === 0 && <TableEmpty colSpan={5}>{t('courseNoQuizzes')}</TableEmpty>}
           </tbody>
-        </table>
-      </div>
+        </Table>
+      </TableWrap>
       <p className="qz-muted qz-small" style={{ marginTop: 8 }}>
         {t('officialOnlyNote')}
       </p>
       {reviewing && (
-        <AttemptModal quiz={reviewing.quiz} attempt={reviewing.attempt} title={data.mine ? t('review') : data.person.name} {...(data.mine ? {} : { chose: t('chose') })} onClose={() => setReviewing(null)} />
+        <AttemptModal
+          quiz={reviewing.quiz}
+          attempt={reviewing.attempt}
+          title={data.mine ? t('review') : data.person.name}
+          {...(data.mine ? {} : { chose: t('chose') })}
+          onClose={() => setReviewing(null)}
+        />
       )}
     </>
   );
@@ -1841,46 +1580,47 @@ function EnrolledTab({ course }: { course: string }): JSX.Element {
         <Stat label={t('averageBest')} value={asPercent(data.average_best)} sub={t('acrossPeopleTaken')} />
       </div>
       <Input aria-label={t('searchPeople')} placeholder={t('searchPeople')} value={search} onChange={(event: { target: HTMLInputElement }) => setSearch(event.target.value)} />
-      <div className="qz-scroll" style={{ marginTop: 10 }}>
-        <table className="qz-table">
+      <TableWrap style={{ marginTop: 10 }}>
+        <Table>
           <thead>
-            <tr>
-              <th>{t('person')}</th>
-              <th>{t('progress')}</th>
-              <th className="num">{t('averageBest')}</th>
-              <th>{t('lastTaken')}</th>
-              <th>{t('enrolled')}</th>
-            </tr>
+            <Tr>
+              <Th>{t('person')}</Th>
+              <Th>{t('progress')}</Th>
+              <Th style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{t('averageBest')}</Th>
+              <Th>{t('lastTaken')}</Th>
+              <Th>{t('enrolled')}</Th>
+            </Tr>
           </thead>
           <tbody>
             {people.map((person) => (
-              <tr key={person.alias}>
-                <td>
+              <Tr key={person.alias}>
+                <Td>
                   <button className="qz-rowlink" onClick={() => host.navigate(pageHref(host, `course/${Q(course)}/people/${Q(person.alias)}`))}>
                     {person.name}
                   </button>
-                </td>
-                <td>
+                </Td>
+                <Td>
                   {t('xOfY', { n: person.taken, of: person.of })}
-                  <div className="qz-progress qz-minibar" role="progressbar" aria-valuenow={person.taken} aria-valuemin={0} aria-valuemax={person.of} aria-label={t('personProgress', { name: person.name })}>
+                  <div
+                    className="qz-progress qz-minibar"
+                    role="progressbar"
+                    aria-valuenow={person.taken}
+                    aria-valuemin={0}
+                    aria-valuemax={person.of}
+                    aria-label={t('personProgress', { name: person.name })}
+                  >
                     <div style={{ width: `${(person.taken / Math.max(1, person.of)) * 100}%` }} />
                   </div>
-                </td>
-                <td className="num">{person.average_best === null ? <Text tone="faint">{t('notYet')}</Text> : asPercent(person.average_best)}</td>
-                <td>{person.last_taken ? formatDate(person.last_taken) : <Text tone="faint">-</Text>}</td>
-                <td>{formatDate(person.since)}</td>
-              </tr>
+                </Td>
+                <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{person.average_best === null ? <Text tone="faint">{t('notYet')}</Text> : asPercent(person.average_best)}</Td>
+                <Td>{person.last_taken ? formatDate(person.last_taken) : <Text tone="faint">-</Text>}</Td>
+                <Td>{formatDate(person.since)}</Td>
+              </Tr>
             ))}
-            {people.length === 0 && (
-              <tr>
-                <td colSpan={5}>
-                  <Text tone="muted">{data.people.length === 0 ? t('nobodyEnrolled') : t('nobodyMatches')}</Text>
-                </td>
-              </tr>
-            )}
+            {people.length === 0 && <TableEmpty colSpan={5}>{data.people.length === 0 ? t('nobodyEnrolled') : t('nobodyMatches')}</TableEmpty>}
           </tbody>
-        </table>
-      </div>
+        </Table>
+      </TableWrap>
     </>
   );
 }
@@ -2027,25 +1767,22 @@ function CoursePage({ id, tab, person }: { id: string; tab: string; person: stri
       <Page>
         <div className="qz">
           {course.local ? <LocalChip /> : <span className="qz-eyebrow">{t('course')}</span>}
-          <div className="qz-row" style={{ alignItems: 'flex-start' }}>
+          <div className="qz-row">
             <div style={{ flex: '1 1 400px', minWidth: 0 }}>
               <InlineText className="qz-h1" as="h1" label={t('courseName')} value={course.title} editable={data.may.edit} onSave={(title) => title.trim() !== '' && patch({ title })} />
             </div>
             <span className="qz-head-actions">
               {enrolled && !course.local && <span className="qz-badge good">{t('enrolled')}</span>}
-              {enrolled && !course.local && (
-                <Button size="sm" variant="quiet" onClick={leave}>
-                  {t('leaveCourse')}
-                </Button>
-              )}
               {data.may.edit && (
                 <>
                   <button className="qz-btn secondary" onClick={() => setAdding('quiz')}>
                     {t('addQuiz')}
                   </button>
-                  <button className="qz-btn secondary" onClick={() => setAdding('deck')}>
-                    {t('addDeck')}
-                  </button>
+                  {(overview?.features ?? ALL_ON).decks && (
+                    <button className="qz-btn secondary" onClick={() => setAdding('deck')}>
+                      {t('addDeck')}
+                    </button>
+                  )}
                 </>
               )}
               {course.local && (
@@ -2053,19 +1790,13 @@ function CoursePage({ id, tab, person }: { id: string; tab: string; person: stri
                   {t('shareWithProject')}
                 </Button>
               )}
-              {course.local && data.may.edit && (
-                <Button size="sm" variant="quiet" onClick={remove}>
-                  {t('delete')}
-                </Button>
-              )}
-              {!course.local && (data.may.edit || data.may.keep) && (
-                <HeadMenu
-                  items={[
-                    ...(data.may.keep ? [{ label: t('keepJustForMe'), run: keep, ...(data.may.keep_why ? { disabled: t('keepWhyStays', { why: data.may.keep_why }) } : {}) }] : []),
-                    ...(data.may.edit ? [{ label: t('delete'), run: remove, danger: true, rule: data.may.keep }] : []),
-                  ]}
-                />
-              )}
+              <HeadMenu
+                items={[
+                  ...(enrolled && !course.local ? [{ label: t('leaveCourse'), run: leave }] : []),
+                  ...(data.may.keep ? [{ label: t('keepJustForMe'), run: keep, ...(data.may.keep_why ? { disabled: t('keepWhyStays', { why: data.may.keep_why }) } : {}) }] : []),
+                  ...(data.may.edit ? [{ label: t('delete'), run: remove, danger: true, rule: !course.local }] : []),
+                ]}
+              />
             </span>
           </div>
           <InlineText
@@ -2233,7 +1964,7 @@ function CoursePage({ id, tab, person }: { id: string; tab: string; person: stri
                         {row.status === 'closed' ? (
                           <span className="qz-badge">{t('closed')}</span>
                         ) : (
-                          <Link className={`qz-btn${placed.row.best === null && !placed.row.waiting ? '' : ' secondary'}`} to={page}>
+                          <Link className="qz-btn secondary" to={page}>
                             {placed.row.best === null && !placed.row.waiting ? t('take') : t('retake')}
                           </Link>
                         )}
@@ -2244,7 +1975,7 @@ function CoursePage({ id, tab, person }: { id: string; tab: string; person: stri
                         {row.status === 'closed' ? (
                           <span className="qz-badge">{t('closed')}</span>
                         ) : (
-                          <Link className="qz-btn" to={`${pageHref(host, 'study')}?deck=${Q(row.id)}`}>
+                          <Link className="qz-btn secondary" to={studyHref(host, { deck: row.id })}>
                             {t('study')}
                           </Link>
                         )}
@@ -2361,6 +2092,11 @@ function Review({ attempt, chose, references = [] }: { attempt: Attempt; chose?:
               </div>
             )}
             {answer.self_marked !== undefined && <div className="qz-muted qz-small">{answer.self_marked ? t('youMarkedRight') : t('youMarkedNotQuite')}</div>}
+            {pickedWhys(question, answer.response).map((picked) => (
+              <div className="qz-muted qz-small" key={picked.option}>
+                {t('optionWhyOf', { option: question.type === 'truefalse' ? trueFalseWord(t, picked.option) : picked.option, why: picked.why })}
+              </div>
+            ))}
             {question.why && <div className="qz-muted qz-small">{question.why}</div>}
             <ReferenceLine reference={question.reference} references={references} />
           </div>
@@ -2386,7 +2122,7 @@ function AttemptModal({ quiz, attempt, title, chose, onClose }: { quiz: string; 
                 value={(data.waiting ?? 0) > 0 ? `${data.score}` : asPercent(data.score / data.total)}
                 sub={(data.waiting ?? 0) > 0 ? t('pointsSoFar', { n: data.waiting ?? 0 }) : t(data.total === 1 ? 'pointsOfOne' : 'pointsOf', { earned: data.score, n: data.total })}
               />
-              <Stat label={t('when')} value={<span style={{ fontSize: 26 }}>{formatDate(data.completed_at)}</span>} sub={data.kind === 'official' ? t('officialAttempt') : t('practiceLocal')} />
+              <Stat label={t('when')} value={formatDate(data.completed_at)} sub={data.kind === 'official' ? t('officialAttempt') : t('practiceLocal')} />
             </div>
             <Review attempt={data} {...(chose ? { chose } : {})} />
           </>
@@ -2399,18 +2135,53 @@ function AttemptModal({ quiz, attempt, title, chose, onClose }: { quiz: string; 
 // the catalog's key for each way through a quiz
 const modeWords: Record<AttemptMode, string> = { whole: 'modeWhole', missed: 'modeMissed', unseen: 'modeUnseen' };
 
-function MyScoresTab({ view }: { view: QuizView }): JSX.Element {
+const modeNames: Record<AttemptMode, string> = { whole: 'wholeQuiz', missed: 'missedQuestions', unseen: 'notYetSeen' };
+
+const takeQuizHref = (host: PluginHost, quiz: string, kind: AttemptKind, mode: AttemptMode): string => `${pageHref(host, `take/${Q(quiz)}`)}?kind=${kind}&mode=${mode}`;
+
+// The quiz page's one way in: an official attempt on a shared quiz, or the whole of one kept just for the person.
+function TakeQuiz({ view }: { view: QuizView }): JSX.Element {
+  const host = usePluginHost();
+  const { t } = host;
+  const { quiz, may } = view;
+  if (quiz.local || (may.take_official && quiz.status === 'open'))
+    return (
+      <Link className="qz-btn" to={takeQuizHref(host, quiz.id, quiz.local ? 'practice' : 'official', 'whole')}>
+        {t('takeQuiz')}
+      </Link>
+    );
+  return (
+    <button type="button" className="qz-btn" disabled title={quiz.status === 'closed' ? t('openToTakeOfficially') : (may.official_why ?? undefined)}>
+      {t('takeQuiz')}
+    </button>
+  );
+}
+
+function MyScoresTab({ view, reload }: { view: QuizView; reload: () => void }): JSX.Element {
   const host = usePluginHost();
   const { t } = host;
   const { scores, practice, quiz, askable } = view;
   const [reviewing, setReviewing] = useState<string | null>(null);
-  const take = (kind: AttemptKind, mode: AttemptMode): string => `${pageHref(host, `take/${Q(quiz.id)}`)}?kind=${kind}&mode=${mode}`;
+  const practiceHref = (mode: AttemptMode): string => takeQuizHref(host, quiz.id, 'practice', mode);
   // a quiz kept just for the person has one way in, and its whole attempts are its scores (Academy REQ77)
   const official = !quiz.local;
+  const act = useAct();
+  // a local quiz's attempts are all practice on this machine, whatever its scores call them
+  const isPractice = (attempt: { kind: AttemptKind }): boolean => quiz.local || attempt.kind === 'practice';
+  const practiced = scores.history.filter(isPractice).length;
+  const removePractice = async (attempt: string | null): Promise<void> => {
+    const everything = quiz.local ? t('deleteAllAttemptsAsk', { n: practiced }) : t('deleteAllPracticeAsk', { n: practiced });
+    const title = attempt === null ? t(quiz.local ? 'deleteAllAttempts' : 'deleteAllPractice') : t('deleteAttempt');
+    if (!(await host.dialog.confirm(attempt === null ? everything : t('deleteAttemptAsk'), { title, ok: t('delete'), danger: true }))) return;
+    await act(t('deleteAttemptFailed'), async () => {
+      await host.del(`practice?id=${Q(quiz.id)}${attempt === null ? '' : `&attempt=${Q(attempt)}`}`);
+      reload();
+    });
+  };
   const retries = (
     <>
       {practice.missed.length > 0 ? (
-        <Link className="qz-btn secondary" to={take('practice', 'missed')}>
+        <Link className="qz-btn secondary" to={practiceHref('missed')}>
           {t('retryMissed', { n: practice.missed.length })}
         </Link>
       ) : (
@@ -2419,7 +2190,7 @@ function MyScoresTab({ view }: { view: QuizView }): JSX.Element {
         </button>
       )}
       {practice.unseen.length > 0 ? (
-        <Link className="qz-btn secondary" to={take('practice', 'unseen')}>
+        <Link className="qz-btn secondary" to={practiceHref('unseen')}>
           {t('notYetSeenCount', { n: practice.unseen.length })}
         </Link>
       ) : (
@@ -2454,130 +2225,97 @@ function MyScoresTab({ view }: { view: QuizView }): JSX.Element {
               )
             }
           />
-          <Stat label={quiz.local ? t('attempts') : t('officialAttempts')} value={scores.official_attempts} sub={t('since', { date: formatDate(scores.first_official) })} />
+          {view.everyone ? (
+            <Stat label={t('quizAverage')} value={asPercent(view.everyone.average)} sub={t(view.everyone.people === 1 ? 'acrossPeopleOne' : 'acrossPeople', { n: view.everyone.people })} />
+          ) : (
+            <Stat label={t('attempts')} value={scores.official_attempts} sub={t('since', { date: formatDate(scores.first_official) })} />
+          )}
         </div>
       )}
       {askable === 0 ? (
         <Empty>{t('quizNoQuestions')}</Empty>
-      ) : quiz.local ? (
-        <div className="qz-card">
-          <div className="qz-row">
-            <strong>{t('takeTheQuiz')}</strong>
-            <span className="qz-badge">
-              <LaptopMark /> {t('local')}
-            </span>
-          </div>
-          <div className="qz-muted qz-small" style={{ marginTop: 4 }}>
-            {t('localAttemptsHint')}
-          </div>
-          <div className="qz-actions">
-            <Link className="qz-btn" to={take('practice', 'whole')}>
-              {t('takeQuiz')}
-            </Link>
-            {retries}
-          </div>
-        </div>
-      ) : quiz.status === 'closed' && !view.may.edit ? (
+      ) : quiz.status === 'closed' && !quiz.local && !view.may.edit ? (
         <Empty>{t('quizClosedTakeLater')}</Empty>
       ) : (
-        <div className="qz-grid">
-          <div className="qz-card">
-            <div className="qz-row">
-              <strong>{t('officialAttempt')}</strong>
-              <span className="qz-badge accent">{t('shared')}</span>
-            </div>
-            <div className="qz-muted qz-small" style={{ marginTop: 4 }}>
-              {t('officialAttemptHint')}
-            </div>
-            <div className="qz-actions">
-              {view.may.take_official && quiz.status === 'open' ? (
-                <Link className="qz-btn" to={take('official', 'whole')}>
-                  {t('takeOfficially')}
-                </Link>
-              ) : (
-                <button className="qz-btn" disabled title={quiz.status === 'closed' ? t('openToTakeOfficially') : (view.may.official_why ?? undefined)}>
-                  {t('takeOfficially')}
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="qz-card">
-            <div className="qz-row">
-              <strong>{t('practice')}</strong>
-              <span className="qz-badge">
-                <LaptopMark /> {t('local')}
-              </span>
-            </div>
-            <div className="qz-muted qz-small" style={{ marginTop: 4 }}>
-              {quiz.status === 'closed' ? t('practiceClosedHint') : t('practiceHint')}
-            </div>
-            <div className="qz-actions">
-              <Link className="qz-btn secondary" to={take('practice', 'whole')}>
+        <div className="qz-card qz-practice">
+          <span>
+            <strong className="qz-block" style={{ fontWeight: 500 }}>
+              {t('practice')}
+            </strong>
+            <span className="qz-muted qz-small">{quiz.local ? t('localAttemptsHint') : t(quiz.status === 'closed' ? 'practiceClosedHint' : 'practiceHint')}</span>
+          </span>
+          <span className="qz-actions">
+            {!quiz.local && (
+              <Link className="qz-btn secondary" to={practiceHref('whole')}>
                 {t('wholeQuiz')}
               </Link>
-              {retries}
-            </div>
-          </div>
+            )}
+            {retries}
+          </span>
         </div>
       )}
-      {scores.over_time.length > 0 && (
+      <div className="qz-row" style={{ margin: '26px 0 10px' }}>
+        <h2 className="qz-h2" style={{ margin: 0 }}>
+          {t('history')}
+        </h2>
+        {practiced > 1 && (
+          <Button size="sm" variant="quiet" onClick={() => void removePractice(null)}>
+            {t(quiz.local ? 'deleteAllAttempts' : 'deleteAllPractice')}
+          </Button>
+        )}
+      </div>
+      <TableWrap>
+        <Table>
+          <thead>
+            <Tr>
+              <Th>{t('when')}</Th>
+              {!quiz.local && <Th>{t('attempt')}</Th>}
+              <Th>{t('questions')}</Th>
+              <Th style={{ textAlign: 'right' }}>{t('score')}</Th>
+              <Th aria-label={t('actions')} style={{ width: 1 }} />
+            </Tr>
+          </thead>
+          <tbody>
+            {scores.history.length === 0 && <TableEmpty colSpan={quiz.local ? 4 : 5}>{quiz.local ? t('noAttemptsYet') : t('noAttemptsYetTake')}</TableEmpty>}
+            {scores.history.map((attempt) => (
+              <Tr key={attempt.id}>
+                <Td>{formatDate(attempt.completed_at)}</Td>
+                {!quiz.local && (
+                  <Td>
+                    {attempt.kind === 'official' ? (
+                      <span className="qz-badge good">{t('official')}</span>
+                    ) : (
+                      <span className="qz-badge">
+                        <LaptopMark /> {t('practice')}
+                      </span>
+                    )}
+                  </Td>
+                )}
+                <Td>{t(modeNames[attempt.mode])}</Td>
+                <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                  {attempt.waiting > 0 ? <span className="qz-badge accent">{t('waitingCount', { n: attempt.waiting })}</span> : `${attempt.score}/${attempt.total} (${asPercent(attempt.percent)})`}
+                </Td>
+                <Td>
+                  <Button size="sm" variant="quiet" onClick={() => setReviewing(attempt.id)}>
+                    {t('review')}
+                  </Button>
+                  {isPractice(attempt) && (
+                    <Button size="sm" variant="quiet" aria-label={t('deleteAttemptOf', { date: formatDate(attempt.completed_at) })} onClick={() => void removePractice(attempt.id)}>
+                      {t('delete')}
+                    </Button>
+                  )}
+                </Td>
+              </Tr>
+            ))}
+          </tbody>
+        </Table>
+      </TableWrap>
+      {scores.over_time.length > 1 && (
         <>
           <h2 className="qz-h2">{t('scoresOverTime')}</h2>
           <Chart points={scores.over_time} />
         </>
       )}
-      <h2 className="qz-h2">{t('history')}</h2>
-      <div className="qz-scroll">
-        <table className="qz-table">
-          <thead>
-            <tr>
-              <th>{t('when')}</th>
-              <th>{t('quiz')}</th>
-              <th className="num">{t('score')}</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {scores.history.map((attempt) => (
-              <tr key={attempt.id}>
-                <td>{formatDate(attempt.completed_at)}</td>
-                <td>
-                  {quiz.local ? (
-                    t('theMode', { mode: t(modeWords[attempt.mode]) })
-                  ) : attempt.kind === 'official' ? (
-                    t('official')
-                  ) : (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      <LaptopMark /> {t('practiceMode', { mode: t(modeWords[attempt.mode]) })}
-                    </span>
-                  )}
-                </td>
-                <td className="num">
-                  {attempt.waiting > 0 ? (
-                    <span className="qz-badge accent">{t('waitingCount', { n: attempt.waiting })}</span>
-                  ) : (
-                    <>
-                      {attempt.score}/{attempt.total} ({asPercent(attempt.percent)})
-                    </>
-                  )}
-                </td>
-                <td className="num">
-                  <button className="qz-rowlink qz-small" style={{ color: 'var(--color-accent)' }} onClick={() => setReviewing(attempt.id)}>
-                    {t('review')}
-                  </button>
-                </td>
-              </tr>
-            ))}
-            {scores.history.length === 0 && (
-              <tr>
-                <td colSpan={4}>
-                  <Text tone="muted">{quiz.local ? t('noAttemptsYet') : t('noAttemptsYetTake')}</Text>
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
       {reviewing && <AttemptModal quiz={quiz.id} attempt={reviewing} title={t('review')} onClose={() => setReviewing(null)} />}
     </>
   );
@@ -2651,41 +2389,35 @@ function ResultsTab({ view }: { view: QuizView }): JSX.Element {
         <Stat label={t('officialAttempts')} value={data.attempts} sub={data.first ? t('since', { date: formatDate(data.first) }) : t('noneYet')} />
       </div>
       <Input aria-label={t('searchPeople')} placeholder={t('searchPeople')} value={search} onChange={(event: { target: HTMLInputElement }) => setSearch(event.target.value)} />
-      <div className="qz-scroll" style={{ marginTop: 10 }}>
-        <table className="qz-table">
+      <TableWrap style={{ marginTop: 10 }}>
+        <Table>
           <thead>
-            <tr>
-              <th>{t('person')}</th>
-              <th className="num">{t('attempts')}</th>
-              <th className="num">{t('latest')}</th>
-              <th className="num">{t('best')}</th>
-              <th>{t('lastTaken')}</th>
-            </tr>
+            <Tr>
+              <Th>{t('person')}</Th>
+              <Th style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{t('attempts')}</Th>
+              <Th style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{t('latest')}</Th>
+              <Th style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{t('best')}</Th>
+              <Th>{t('lastTaken')}</Th>
+            </Tr>
           </thead>
           <tbody>
             {people.map((person) => (
-              <tr key={person.alias}>
-                <td>
+              <Tr key={person.alias}>
+                <Td>
                   <button className="qz-rowlink" onClick={() => setOpen({ ...person, attempt: person.history[0]!.id })}>
                     {person.name}
                   </button>
-                </td>
-                <td className="num">{person.attempts}</td>
-                <td className="num">{asPercent(person.latest)}</td>
-                <td className="num">{asPercent(person.best)}</td>
-                <td>{formatDate(person.last_taken)}</td>
-              </tr>
+                </Td>
+                <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{person.attempts}</Td>
+                <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{asPercent(person.latest)}</Td>
+                <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{asPercent(person.best)}</Td>
+                <Td>{formatDate(person.last_taken)}</Td>
+              </Tr>
             ))}
-            {people.length === 0 && (
-              <tr>
-                <td colSpan={5}>
-                  <Text tone="muted">{data.people.length === 0 ? t('resultsEmpty') : t('nobodyMatches')}</Text>
-                </td>
-              </tr>
-            )}
+            {people.length === 0 && <TableEmpty colSpan={5}>{data.people.length === 0 ? t('resultsEmpty') : t('nobodyMatches')}</TableEmpty>}
           </tbody>
-        </table>
-      </div>
+        </Table>
+      </TableWrap>
       <p className="qz-muted qz-small" style={{ marginTop: 8 }}>
         {t('practiceNeverHere')}
       </p>
@@ -2771,38 +2503,38 @@ function GuestsTab({ view }: { view: QuizView }): JSX.Element {
           </Select>
         )}
       </Row>
-      <div className="qz-scroll" style={{ marginTop: 10 }}>
-        <table className="qz-table">
+      <TableWrap style={{ marginTop: 10 }}>
+        <Table>
           <thead>
-            <tr>
-              <th>{t('guest')}</th>
-              <th>{t('score')}</th>
-              <th>{t('link')}</th>
-              <th>{t('arrived')}</th>
-              <th />
-            </tr>
+            <Tr>
+              <Th>{t('guest')}</Th>
+              <Th>{t('score')}</Th>
+              <Th>{t('link')}</Th>
+              <Th>{t('arrived')}</Th>
+              <Th aria-label={t('actions')} style={{ width: 1 }} />
+            </Tr>
           </thead>
           <tbody>
             {rows.map((attempt) => (
-              <tr key={attempt.id}>
-                <td>
+              <Tr key={attempt.id}>
+                <Td>
                   <button className="qz-rowlink" onClick={() => setOpen(attempt)}>
                     {attempt.name ?? <span className="qz-muted">{t('noNameGiven')}</span>}
                   </button>
-                </td>
-                <td>{scoreOf(attempt)}</td>
-                <td className="qz-muted">{shortLink(t, attempt.link)}</td>
-                <td>{formatDate(attempt.completed_at)}</td>
-                <td className="num">
+                </Td>
+                <Td>{scoreOf(attempt)}</Td>
+                <Td className="qz-muted">{shortLink(t, attempt.link)}</Td>
+                <Td>{formatDate(attempt.completed_at)}</Td>
+                <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                   <Button size="sm" variant="quiet" onClick={() => void remove(attempt)}>
                     {t('remove')}
                   </Button>
-                </td>
-              </tr>
+                </Td>
+              </Tr>
             ))}
           </tbody>
-        </table>
-      </div>
+        </Table>
+      </TableWrap>
       {link !== '' && (
         <Row justify="end" style={{ marginTop: 10 }}>
           <Button size="sm" variant="danger-fill" onClick={() => void removeLink()}>
@@ -2877,6 +2609,32 @@ function Extra({ label, shown, onOpen, hint, children }: { label: string; shown:
 }
 
 // A list of lines a person adds to and takes from: options, accepted answers, items.
+// Why one wrong option is wrong, behind a button until someone wants to say.
+function OptionWhy({ question, index, change }: { question: Question; index: number; change: (patch: Partial<Question>) => void }): JSX.Element | null {
+  const { t } = usePluginHost();
+  const [opened, setOpened] = useState(false);
+  if (question.correct.includes(index)) return null;
+  const why = question.option_whys?.[index] ?? '';
+  if (!opened && why === '')
+    return (
+      <div className="qz-option-why-edit">
+        <button type="button" className="qz-add" aria-label={t('optionWhyAddN', { n: index + 1 })} onClick={() => setOpened(true)}>
+          {t('optionWhyAdd')}
+        </button>
+      </div>
+    );
+  return (
+    <div className="qz-option-why-edit">
+      <Input
+        aria-label={t('optionWhyN', { n: index + 1 })}
+        placeholder={t('optionWhyPlaceholder')}
+        value={why}
+        onChange={(event: { target: HTMLInputElement }) => change({ option_whys: question.options.map((_, at) => (at === index ? event.target.value : (question.option_whys?.[at] ?? ''))) })}
+      />
+    </div>
+  );
+}
+
 function Lines({
   label,
   values,
@@ -2885,6 +2643,7 @@ function Lines({
   noun,
   onChange,
   mark,
+  under,
   ordered = false,
 }: {
   label: string;
@@ -2894,6 +2653,8 @@ function Lines({
   noun: string;
   onChange: (values: string[], removed?: number, moved?: [number, number]) => void;
   mark?: (index: number) => ReactNode;
+  // what sits beneath a line
+  under?: (index: number) => ReactNode;
   ordered?: boolean;
 }): JSX.Element {
   const { t } = usePluginHost();
@@ -2907,39 +2668,46 @@ function Lines({
     <div>
       <span className="qz-label">{label}</span>
       {values.map((value, index) => (
-        <div className="qz-key" key={index}>
-          {mark ? mark(index) : ordered ? <span className="qz-muted qz-small">{index + 1}</span> : null}
-          <Input aria-label={t('lineN', { noun, n: index + 1 })} value={value} onChange={(event: { target: HTMLInputElement }) => onChange(values.map((held, at) => (at === index ? event.target.value : held)))} />
-          {ordered && (
-            <>
-              <Button size="sm" variant="quiet" aria-label={t('lineMoveUp', { noun: noun.toLowerCase(), n: index + 1 })} disabled={index === 0} onClick={() => move(index, index - 1)}>
-                ▲
-              </Button>
-              <Button
-                size="sm"
-                variant="quiet"
-                aria-label={t('lineMoveDown', { noun: noun.toLowerCase(), n: index + 1 })}
-                disabled={index === values.length - 1}
-                onClick={() => move(index, index + 1)}
-              >
-                ▼
-              </Button>
-            </>
-          )}
-          <Button
-            size="sm"
-            variant="quiet"
-            aria-label={t('lineRemove', { noun: noun.toLowerCase(), n: index + 1 })}
-            disabled={values.length <= min}
-            onClick={() =>
-              onChange(
-                values.filter((_, at) => at !== index),
-                index,
-              )
-            }
-          >
-            ×
-          </Button>
+        <div key={index}>
+          <div className="qz-key">
+            {mark ? mark(index) : ordered ? <span className="qz-muted qz-small">{index + 1}</span> : null}
+            <Input
+              aria-label={t('lineN', { noun, n: index + 1 })}
+              value={value}
+              onChange={(event: { target: HTMLInputElement }) => onChange(values.map((held, at) => (at === index ? event.target.value : held)))}
+            />
+            {ordered && (
+              <>
+                <Button size="sm" variant="quiet" aria-label={t('lineMoveUp', { noun: noun.toLowerCase(), n: index + 1 })} disabled={index === 0} onClick={() => move(index, index - 1)}>
+                  ▲
+                </Button>
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  aria-label={t('lineMoveDown', { noun: noun.toLowerCase(), n: index + 1 })}
+                  disabled={index === values.length - 1}
+                  onClick={() => move(index, index + 1)}
+                >
+                  ▼
+                </Button>
+              </>
+            )}
+            <Button
+              size="sm"
+              variant="quiet"
+              aria-label={t('lineRemove', { noun: noun.toLowerCase(), n: index + 1 })}
+              disabled={values.length <= min}
+              onClick={() =>
+                onChange(
+                  values.filter((_, at) => at !== index),
+                  index,
+                )
+              }
+            >
+              ×
+            </Button>
+          </div>
+          {under?.(index)}
         </div>
       ))}
       <Button size="sm" disabled={values.length >= max} onClick={() => onChange([...values, ''])}>
@@ -2962,6 +2730,11 @@ function AnswerFields({ question, change }: { question: Question; change: (patch
     if (removed === undefined) return indexes;
     return indexes.filter((index) => index !== removed).map((index) => (index > removed ? index - 1 : index));
   };
+  // each option's why stays with it as options come and go
+  const whysAfter = (count: number, removed?: number): string[] => {
+    const kept = question.options.map((_, index) => question.option_whys?.[index] ?? '').filter((_, index) => index !== removed);
+    return Array.from({ length: count }, (_, index) => kept[index] ?? '');
+  };
   switch (question.type) {
     case 'choice':
     case 'truefalse': {
@@ -2981,10 +2754,13 @@ function AnswerFields({ question, change }: { question: Question; change: (patch
           <div role="radiogroup" aria-label={t('theAnswer')}>
             <span className="qz-label">{t('whichIsTheAnswer')}</span>
             {question.options.map((option, index) => (
-              <label className="qz-key" key={option}>
-                {single(index)}
-                <span>{trueFalseWord(t, option)}</span>
-              </label>
+              <div key={option}>
+                <label className="qz-key">
+                  {single(index)}
+                  <span>{trueFalseWord(t, option)}</span>
+                </label>
+                {question.correct.length > 0 && <OptionWhy question={question} index={index} change={change} />}
+              </div>
             ))}
           </div>
         );
@@ -2997,9 +2773,10 @@ function AnswerFields({ question, change }: { question: Question; change: (patch
             min={2}
             max={5}
             mark={single}
+            under={(index) => <OptionWhy question={question} index={index} change={change} />}
             onChange={(options, removed) => {
               const correct = shiftAfter(question.correct, removed);
-              change({ options, correct, answer: correct[0] ?? null });
+              change({ options, correct, answer: correct[0] ?? null, option_whys: whysAfter(options.length, removed) });
             }}
           />
         </div>
@@ -3026,8 +2803,9 @@ function AnswerFields({ question, change }: { question: Question; change: (patch
           )}
           onChange={(options, removed) => {
             const correct = shiftAfter(question.correct, removed);
-            change({ options, correct, answer: correct[0] ?? null });
+            change({ options, correct, answer: correct[0] ?? null, option_whys: whysAfter(options.length, removed) });
           }}
+          under={(index) => <OptionWhy question={question} index={index} change={change} />}
         />
       );
     case 'short':
@@ -3157,12 +2935,7 @@ function ReferencePicker({ value, references, drawsFrom, onChange }: { value: st
         {web ? (
           <Input aria-label={t('webLink')} placeholder="https://" value={search} onChange={(event: { target: HTMLInputElement }) => setSearch(event.target.value)} />
         ) : (
-          <Input
-            aria-label={t('searchReference')}
-            placeholder={t('searchReferencePlaceholder')}
-            value={search}
-            onChange={(event: { target: HTMLInputElement }) => setSearch(event.target.value)}
-          />
+          <Input aria-label={t('searchReference')} placeholder={t('searchReferencePlaceholder')} value={search} onChange={(event: { target: HTMLInputElement }) => setSearch(event.target.value)} />
         )}
         {!web && (
           <div style={{ marginTop: 8 }}>
@@ -3342,7 +3115,12 @@ function Builder({ view, generate, reload }: { view: QuizView; generate: string 
             </div>
             <div className="qz-plist">
               {rows.map((question, index) => (
-                <button key={question.id} className="qz-qrow" aria-current={question.id === picked ? 'true' : undefined} onClick={() => question.id !== picked && writing.leave(() => pick(question.id))}>
+                <button
+                  key={question.id}
+                  className="qz-qrow"
+                  aria-current={question.id === picked ? 'true' : undefined}
+                  onClick={() => question.id !== picked && writing.leave(() => pick(question.id))}
+                >
                   <span className="qz-qnum">{index + 1}</span>
                   <span className="qz-qtext">
                     <span className="qz-one" title={question.prompt}>
@@ -3449,14 +3227,7 @@ function Builder({ view, generate, reload }: { view: QuizView; generate: string 
                   {held && <Ask label={t('regenerate')} title={t('regenerateChatTitle', { text: held.prompt.slice(0, 40) })} text={regenerateText(quiz, held)} />}
                   {held && (
                     <>
-                      <Button
-                        size="sm"
-                        variant="quiet"
-                        disabled={quiz.questions[0]?.id === held.id}
-                        aria-label={t('moveQuestionUp')}
-                        data-tip={t('moveUpTip')}
-                        onClick={() => nudge(held.id, -1)}
-                      >
+                      <Button size="sm" variant="quiet" disabled={quiz.questions[0]?.id === held.id} aria-label={t('moveQuestionUp')} data-tip={t('moveUpTip')} onClick={() => nudge(held.id, -1)}>
                         ↑
                       </Button>
                       <Button
@@ -3812,56 +3583,58 @@ function GradingTab({ view, reloadQuiz }: { view: QuizView; reloadQuiz: () => vo
           </Button>
         </Row>
       </Row>
-      <div className="qz-scroll" style={{ marginTop: 12 }}>
+      <div style={{ marginTop: 12 }}>
         {rows.length === 0 ? (
           <Empty>{show === 'waiting' ? t('nothingWaiting') : t('nothingGraded')}</Empty>
         ) : (
-          <table className="qz-table">
-            <thead>
-              <tr>
-                <th>{t('person')}</th>
-                <th>{t('question')}</th>
-                <th>{t('submitted')}</th>
-                <th>{t('grade')}</th>
-                <th className="num">{t('points')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((answer, index) => {
-                const words = gradeWords(t, answer);
-                return (
-                  <tr key={`${answer.attempt}-${answer.question.id}`}>
-                    <td>
-                      <button type="button" className="qz-link" onClick={() => walk(rows, index)}>
-                        {answer.name}
-                      </button>
-                      {answer.guest && (
-                        <>
-                          {' '}
-                          <span className="qz-badge accent">{t('guest')}</span>
-                        </>
-                      )}
-                    </td>
-                    <td>
-                      <span className="qz-one" title={answer.question.prompt}>
-                        {answer.question.prompt}
-                      </span>
-                    </td>
-                    <td>{formatDate(answer.completed_at)}</td>
-                    <td>
-                      <span className={words.cls}>{words.label}</span>
-                    </td>
-                    <td className="num">
-                      {t('xOfY', { n: answer.grade ? answer.grade.points : answer.suggestion ? answer.suggestion.points : '…', of: answer.question.points })}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <TableWrap>
+            <Table>
+              <thead>
+                <Tr>
+                  <Th>{t('person')}</Th>
+                  <Th>{t('question')}</Th>
+                  <Th>{t('submitted')}</Th>
+                  <Th>{t('grade')}</Th>
+                  <Th style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{t('points')}</Th>
+                </Tr>
+              </thead>
+              <tbody>
+                {rows.map((answer, index) => {
+                  const words = gradeWords(t, answer);
+                  return (
+                    <Tr key={`${answer.attempt}-${answer.question.id}`}>
+                      <Td>
+                        <button type="button" className="qz-link" onClick={() => walk(rows, index)}>
+                          {answer.name}
+                        </button>
+                        {answer.guest && (
+                          <>
+                            {' '}
+                            <span className="qz-badge accent">{t('guest')}</span>
+                          </>
+                        )}
+                      </Td>
+                      <Td>
+                        <span className="qz-one" title={answer.question.prompt}>
+                          {answer.question.prompt}
+                        </span>
+                      </Td>
+                      <Td>{formatDate(answer.completed_at)}</Td>
+                      <Td>
+                        <span className={words.cls}>{words.label}</span>
+                      </Td>
+                      <Td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                        {t('xOfY', { n: answer.grade ? answer.grade.points : answer.suggestion ? answer.suggestion.points : '…', of: answer.question.points })}
+                      </Td>
+                    </Tr>
+                  );
+                })}
+              </tbody>
+            </Table>
+          </TableWrap>
         )}
       </div>
-      <Text tone="faint" size="sm" block>
+      <Text tone="faint" size="sm" block style={{ marginTop: 8 }}>
         {t('gradingFootHint')}
       </Text>
       {ai && <AiGradeDialog quiz={view.quiz} count={data.waiting.length} onClose={() => setAi(false)} />}
@@ -3923,6 +3696,11 @@ function QuizPage({ id, tab, generate }: { id: string; tab: string; generate: st
     { name: 'questions', label: t('questions'), show: may.edit },
   ];
   const active = tabs.find((held) => held.name === tab && held.show)?.name ?? '';
+  const features = overview?.features ?? ALL_ON;
+  const menuItems: MenuEntry[] = [];
+  if (features.decks && may.edit && data.askable > 0) menuItems.push({ label: t('makeFlashcards'), run: () => setMakingDeck(true) });
+  if (!quiz.local && may.manage) menuItems.push({ label: t('keepJustForMe'), run: keep, ...(may.keep_why ? { disabled: t('keepWhyStays', { why: may.keep_why }) } : {}) });
+  if (may.manage) menuItems.push({ label: t('delete'), run: remove, danger: true, rule: menuItems.length > 0 });
   return (
     <Surface>
       <Page>
@@ -3933,11 +3711,12 @@ function QuizPage({ id, tab, generate }: { id: string; tab: string; generate: st
             </Link>
           )}
           {quiz.local && <LocalChip />}
-          <div className="qz-row" style={{ alignItems: 'flex-start' }}>
+          <div className="qz-row">
             <div style={{ flex: '1 1 400px', minWidth: 0 }}>
               <InlineText className="qz-h1" as="h1" label={t('quizName')} value={quiz.title} editable={may.edit} onSave={(title) => title.trim() !== '' && patch({ title })} />
             </div>
             <span className="qz-head-actions">
+              {data.askable > 0 && <TakeQuiz view={data} />}
               {quiz.local && (
                 <Button size="sm" onClick={share}>
                   {t('shareWithProject')}
@@ -3949,24 +3728,7 @@ function QuizPage({ id, tab, generate }: { id: string; tab: string; generate: st
                   {t('share')}
                 </Button>
               )}
-              {may.edit && data.askable > 0 && (
-                <Button size="sm" onClick={() => setMakingDeck(true)}>
-                  {t('makeFlashcards')}
-                </Button>
-              )}
-              {quiz.local && may.manage && (
-                <Button size="sm" variant="quiet" onClick={remove}>
-                  {t('delete')}
-                </Button>
-              )}
-              {!quiz.local && may.manage && (
-                <HeadMenu
-                  items={[
-                    { label: t('keepJustForMe'), run: keep, ...(may.keep_why ? { disabled: t('keepWhyStays', { why: may.keep_why }) } : {}) },
-                    { label: t('delete'), run: remove, danger: true, rule: true },
-                  ]}
-                />
-              )}
+              <HeadMenu items={menuItems} />
             </span>
           </div>
           <dl className="qz-props">
@@ -3989,17 +3751,7 @@ function QuizPage({ id, tab, generate }: { id: string; tab: string; generate: st
               <>
                 <dt>{t('status')}</dt>
                 <dd>
-                  <span className={`qz-badge${quiz.status === 'open' ? ' good' : ''}`}>{quiz.status === 'open' ? t('statusOpen') : t('closed')}</span>
-                  {may.edit && (
-                    <Button
-                      size="sm"
-                      disabled={quiz.status === 'closed' && data.askable === 0}
-                      title={quiz.status === 'closed' && data.askable === 0 ? t('addQuestionFirst') : undefined}
-                      onClick={() => patch({ status: quiz.status === 'open' ? 'closed' : 'open' })}
-                    >
-                      {quiz.status === 'open' ? t('closeQuiz') : t('openQuiz')}
-                    </Button>
-                  )}
+                  <StatusField status={quiz.status} editable={may.edit} openable={data.askable > 0} onChange={(status) => patch({ status })} />
                   {may.edit && data.askable === 0 && !quiz.closed && (
                     <Text tone="faint" size="sm">
                       {t('opensWithQuestion')}
@@ -4060,7 +3812,11 @@ function QuizPage({ id, tab, generate }: { id: string; tab: string; generate: st
                   {!may.manage && quiz.proctors.length === 0 && <Text tone="faint">{t('none')}</Text>}
                   {may.manage && (
                     <span className="qz-add">
-                      <Select aria-label={t('addProctor')} value="" onChange={(event: { target: HTMLSelectElement }) => event.target.value && patch({ proctors: [...quiz.proctors, event.target.value] })}>
+                      <Select
+                        aria-label={t('addProctor')}
+                        value=""
+                        onChange={(event: { target: HTMLSelectElement }) => event.target.value && patch({ proctors: [...quiz.proctors, event.target.value] })}
+                      >
                         <option value="" hidden>
                           {t('addProctorPick')}
                         </option>
@@ -4099,7 +3855,7 @@ function QuizPage({ id, tab, generate }: { id: string; tab: string; generate: st
                 </Link>
               ))}
           </nav>
-          {active === '' && <MyScoresTab view={data} />}
+          {active === '' && <MyScoresTab view={data} reload={reload} />}
           {active === 'compare' && <CompareTab id={quiz.id} />}
           {active === 'results' && <ResultsTab view={data} />}
           {active === 'guests' && <GuestsTab view={data} />}
@@ -4269,6 +4025,7 @@ function Answering({
                 onClick={() => onDraft(index)}
               >
                 {question.type === 'truefalse' ? trueFalseWord(t, question.options[index] ?? '') : question.options[index]}
+                {locked && wrongWhy(question, index) && <span className="qz-option-why">{wrongWhy(question, index)}</span>}
               </button>
             ))}
           </div>
@@ -4297,7 +4054,10 @@ function Answering({
                 <span className={`qz-box${on ? ' on' : ''}`} aria-hidden="true">
                   {on ? '✓' : ''}
                 </span>
-                <span>{question.options[index]}</span>
+                <span>
+                  {question.options[index]}
+                  {locked && wrongWhy(question, index) && <span className="qz-option-why">{wrongWhy(question, index)}</span>}
+                </span>
               </button>
             );
           })}
@@ -4443,7 +4203,8 @@ function Feedback({ asked, kind, references }: { asked: Asked; kind: AttemptKind
   const right = isRight(question, given!);
   return (
     <div className={`qz-feedback ${right ? 'correct' : 'wrong'}`}>
-      <strong>{right ? t('correct') : t('notQuiteSentence')}</strong> {!right && question.type !== 'choice' && question.type !== 'truefalse' && <span>{t('theAnswerIs', { answer: answerWords(t, question) })} </span>}
+      <strong>{right ? t('correct') : t('notQuiteSentence')}</strong>{' '}
+      {!right && question.type !== 'choice' && question.type !== 'truefalse' && <span>{t('theAnswerIs', { answer: answerWords(t, question) })} </span>}
       {question.why}
       <ReferenceLine reference={question.reference} references={references} />
     </div>
@@ -4598,7 +4359,7 @@ function Take({ id, kind, mode }: { id: string; kind: AttemptKind; mode: Attempt
             <div className="qz-stats" style={{ marginTop: 18 }}>
               <Stat
                 label={t('savedAs')}
-                value={<span style={{ fontSize: 26 }}>{data.quiz.local ? t('justForYou') : attempt.kind === 'official' ? t('official') : t('practice')}</span>}
+                value={data.quiz.local ? t('justForYou') : attempt.kind === 'official' ? t('official') : t('practice')}
                 sub={attempt.kind === 'official' ? t('sharedWithProject') : t('onThisMachineOnly')}
               />
               {!data.quiz.local && (
@@ -4612,11 +4373,7 @@ function Take({ id, kind, mode }: { id: string; kind: AttemptKind; mode: Attempt
                   }
                 />
               )}
-              <Stat
-                label={data.quiz.local ? t('attempts') : t('officialAttempts')}
-                value={finished.official_attempts}
-                sub={data.quiz.local ? t('wholeQuizOnMachine') : t('savedToHistory')}
-              />
+              <Stat label={data.quiz.local ? t('attempts') : t('officialAttempts')} value={finished.official_attempts} sub={data.quiz.local ? t('wholeQuizOnMachine') : t('savedToHistory')} />
             </div>
             <h2 className="qz-h2">{t('review')}</h2>
             <Review attempt={attempt} references={data.references} />
@@ -4691,12 +4448,18 @@ function Take({ id, kind, mode }: { id: string; kind: AttemptKind; mode: Attempt
               <img src={assetSrc(question.image.trim())} alt="" />
             </figure>
           )}
-          <Answering key={question.id} asked={item} kind={kind} onDraft={(draft) => update({ draft })} onGive={(given) => {
+          <Answering
+            key={question.id}
+            asked={item}
+            kind={kind}
+            onDraft={(draft) => update({ draft })}
+            onGive={(given) => {
               update({ given });
               const right = isRight(question, given);
               if (right !== null) sound(host, right ? 'answer-right' : 'answer-wrong');
             }}
-            onSelf={(self) => update({ self })} />
+            onSelf={(self) => update({ self })}
+          />
           {item.given !== null && <Feedback asked={item} kind={kind} references={data.references} />}
           {answered && (
             <>
@@ -4741,8 +4504,6 @@ function Take({ id, kind, mode }: { id: string; kind: AttemptKind; mode: Attempt
 // the catalog's key for each place a card stands
 const STATE_LABEL: Record<Standing['state'], string> = { new: 'notYetSeen', learning: 'stillLearning', learned: 'learned' };
 
-const studyHref = (host: PluginHost, query: Record<string, string>): string => `${pageHref(host, 'study')}?${new URLSearchParams(query).toString()}`;
-
 // When a card or a deck was last studied, as a record of the past, never a nudge.
 function lastSeen(t: PluginHost['t'], iso: string | null, got: boolean | null): string {
   if (!iso) return t('never');
@@ -4760,7 +4521,6 @@ function DeckProgressTab({ view }: { view: DeckView }): JSX.Element {
   ];
   const tallest = Math.max(1, ...bars.map((bar) => bar.n));
   const modeLabel = (mode: StudyMode, cards: number): string => (mode === 'whole' ? t('wholeDeck') : mode === 'missed' ? t('missedOnly') : t('nextN', { n: cards }));
-  const shown = Math.min(deck.per_session, view.studiable);
   return (
     <>
       <div className="qz-stats">
@@ -4768,19 +4528,19 @@ function DeckProgressTab({ view }: { view: DeckView }): JSX.Element {
         <Stat label={t('stillLearning')} value={progress.learning} sub={t('missedLately')} />
         <Stat label={t('notYetSeen')} value={progress.new} sub={t('comeAfterThose')} />
       </div>
-      {view.may.study && (
-        <div className="qz-actions" style={{ marginTop: 0 }}>
-          <Link className="qz-btn" to={studyHref(host, { deck: deck.id })}>
-            {t(shown === 1 ? 'studyCardsOne' : 'studyCards', { n: shown })}
-          </Link>
-          {view.missed_last > 0 && (
-            <Link className="qz-btn secondary" to={studyHref(host, { deck: deck.id, mode: 'missed' })}>
-              {t('studyMissed', { n: view.missed_last })}
+      {view.may.study && view.studiable > 0 && (
+        <div className="qz-card qz-practice">
+          <span style={{ fontWeight: 500 }}>{t('studyAnotherWay')}</span>
+          <span className="qz-actions">
+            <Link className="qz-btn secondary" to={studyHref(host, { deck: deck.id, mode: 'whole' })}>
+              {t('wholeDeck')}
             </Link>
-          )}
-          <Link className="qz-btn secondary" to={studyHref(host, { deck: deck.id, mode: 'whole' })}>
-            {t('studyWholeDeck')}
-          </Link>
+            {view.missed_last > 0 && (
+              <Link className="qz-btn secondary" to={studyHref(host, { deck: deck.id, mode: 'missed' })}>
+                {t('studyMissed', { n: view.missed_last })}
+              </Link>
+            )}
+          </span>
         </div>
       )}
       <h2 className="qz-h2">{t('whereCardsStand')}</h2>
@@ -4808,39 +4568,39 @@ function DeckProgressTab({ view }: { view: DeckView }): JSX.Element {
       {progress.history.length === 0 ? (
         <Empty>{t('deckNotStudied')}</Empty>
       ) : (
-        <div className="qz-card qz-scroll" style={{ padding: '6px 18px' }}>
-          <table className="qz-table">
+        <TableWrap>
+          <Table>
             <thead>
-              <tr>
-                <th>{t('when')}</th>
-                <th>{t('studied')}</th>
-                <th className="num">{t('cards')}</th>
-                <th className="num">{t('stillLearning')}</th>
-                <th className="num">{t('learnedAfter')}</th>
-              </tr>
+              <Tr>
+                <Th>{t('when')}</Th>
+                <Th>{t('studied')}</Th>
+                <Th style={{ textAlign: 'right' }}>{t('cards')}</Th>
+                <Th style={{ textAlign: 'right' }}>{t('stillLearning')}</Th>
+                <Th style={{ textAlign: 'right' }}>{t('learnedAfter')}</Th>
+              </Tr>
             </thead>
             <tbody>
               {progress.history.map((session) => (
-                <tr key={session.id}>
-                  <td>
+                <Tr key={session.id}>
+                  <Td>
                     {formatDate(session.completed_at)}{' '}
                     {!session.shared && (
                       <span title={t('onThisMachineOnly')}>
                         <LaptopMark />
                       </span>
                     )}
-                  </td>
-                  <td>
+                  </Td>
+                  <Td>
                     <span className="qz-badge">{modeLabel(session.mode, session.cards)}</span>
-                  </td>
-                  <td className="num">{session.cards}</td>
-                  <td className="num">{session.still_learning}</td>
-                  <td className="num">{session.learned_after}</td>
-                </tr>
+                  </Td>
+                  <Td style={{ textAlign: 'right' }}>{session.cards}</Td>
+                  <Td style={{ textAlign: 'right' }}>{session.still_learning}</Td>
+                  <Td style={{ textAlign: 'right' }}>{session.learned_after}</Td>
+                </Tr>
               ))}
             </tbody>
-          </table>
-        </div>
+          </Table>
+        </TableWrap>
       )}
       <p className="qz-muted qz-small">{t('deckNoScore')}</p>
     </>
@@ -4942,10 +4702,7 @@ function DeckBuilder({ view, generate, reload }: { view: DeckView; generate: str
   const fromQuiz = (quiz: string): void => {
     void act(t('cardsFromQuizFailed'), async () => {
       const made = await host.post<{ added: number }>(`cards/from-quiz?id=${Q(deck.id)}&quiz=${Q(quiz)}`);
-      host.toast(
-        made.added === 0 ? t('cardsFromQuizNone') : t(made.added === 1 ? 'cardsFromQuizAddedOne' : 'cardsFromQuizAdded', { n: made.added }),
-        made.added === 0 ? 'info' : 'success',
-      );
+      host.toast(made.added === 0 ? t('cardsFromQuizNone') : t(made.added === 1 ? 'cardsFromQuizAddedOne' : 'cardsFromQuizAdded', { n: made.added }), made.added === 0 ? 'info' : 'success');
       reload();
     });
   };
@@ -5138,7 +4895,7 @@ function DeckPage({ id, tab, generate }: { id: string; tab: string; generate: st
             !deck.local && <span className="qz-eyebrow">{t('deck')}</span>
           )}
           {deck.local && <LocalChip />}
-          <div className="qz-row" style={{ alignItems: 'flex-start' }}>
+          <div className="qz-row">
             <div style={{ flex: '1 1 400px', minWidth: 0 }}>
               <InlineText className="qz-h1" as="h1" label={t('deckName')} value={deck.title} editable={may.edit} onSave={(title) => title.trim() !== '' && patch({ title })} />
             </div>
@@ -5153,16 +4910,11 @@ function DeckPage({ id, tab, generate }: { id: string; tab: string; generate: st
                   {t('shareWithProject')}
                 </Button>
               )}
-              {deck.local && may.manage && (
-                <Button size="sm" variant="quiet" onClick={remove}>
-                  {t('delete')}
-                </Button>
-              )}
-              {!deck.local && may.manage && (
+              {may.manage && (
                 <HeadMenu
                   items={[
-                    { label: t('keepJustForMe'), run: keep, ...(may.keep_why ? { disabled: t('keepWhyStays', { why: may.keep_why }) } : {}) },
-                    { label: t('delete'), run: remove, danger: true, rule: true },
+                    ...(deck.local ? [] : [{ label: t('keepJustForMe'), run: keep, ...(may.keep_why ? { disabled: t('keepWhyStays', { why: may.keep_why }) } : {}) }]),
+                    { label: t('delete'), run: remove, danger: true, rule: !deck.local },
                   ]}
                 />
               )}
@@ -5190,17 +4942,7 @@ function DeckPage({ id, tab, generate }: { id: string; tab: string; generate: st
               <>
                 <dt>{t('status')}</dt>
                 <dd>
-                  <span className={`qz-badge${deck.status === 'open' ? ' good' : ''}`}>{deck.status === 'open' ? t('statusOpen') : t('closed')}</span>
-                  {may.edit && (
-                    <Button
-                      size="sm"
-                      disabled={deck.status === 'closed' && data.studiable === 0}
-                      title={deck.status === 'closed' && data.studiable === 0 ? t('addCardFirst') : undefined}
-                      onClick={() => patch({ status: deck.status === 'open' ? 'closed' : 'open' })}
-                    >
-                      {deck.status === 'open' ? t('closeDeck') : t('openDeck')}
-                    </Button>
-                  )}
+                  <StatusField status={deck.status} editable={may.edit} openable={data.studiable > 0} onChange={(status) => patch({ status })} />
                   {may.edit && data.studiable === 0 && !deck.closed && (
                     <Text tone="faint" size="sm">
                       {t('opensWithCard')}
@@ -5211,6 +4953,11 @@ function DeckPage({ id, tab, generate }: { id: string; tab: string; generate: st
             )}
             <dt>{t('drawsFrom')}</dt>
             <dd>
+              {data.made_from && (
+                <Link className="qz-pill" to={pageHref(host, `quiz/${Q(data.made_from.id)}`)}>
+                  {t('madeFromQuiz', { id: data.made_from.id })}
+                </Link>
+              )}
               <LinkPills
                 links={deck.draws_from}
                 editable={may.edit}
@@ -5218,11 +4965,6 @@ function DeckPage({ id, tab, generate }: { id: string; tab: string; generate: st
                 picks={picks ? { blueprints: picks.blueprints, groups: [] } : null}
                 onChange={(draws_from) => patch({ draws_from })}
               />
-              {data.made_from && (
-                <Link className="qz-pill" to={pageHref(host, `quiz/${Q(data.made_from.id)}`)}>
-                  {t('madeFromQuiz', { id: data.made_from.id })}
-                </Link>
-              )}
             </dd>
             <dt>{t('cardsASession')}</dt>
             <dd>
@@ -5286,7 +5028,11 @@ function DeckPage({ id, tab, generate }: { id: string; tab: string; generate: st
                   {!may.manage && deck.proctors.length === 0 && <Text tone="faint">{t('none')}</Text>}
                   {may.manage && (
                     <span className="qz-add">
-                      <Select aria-label={t('addEditor')} value="" onChange={(event: { target: HTMLSelectElement }) => event.target.value && patch({ proctors: [...deck.proctors, event.target.value] })}>
+                      <Select
+                        aria-label={t('addEditor')}
+                        value=""
+                        onChange={(event: { target: HTMLSelectElement }) => event.target.value && patch({ proctors: [...deck.proctors, event.target.value] })}
+                      >
                         <option value="" hidden>
                           {t('addEditorPick')}
                         </option>
@@ -5537,21 +5283,13 @@ function StudyDone({ studied, deck, course, back }: { studied: Studied; deck: st
               })}
             </div>
             <div className="qz-muted qz-small" style={{ marginTop: 6 }}>
-              {left === 0
-                ? t('everyCardLearned')
-                : one
-                  ? t(left === 1 ? 'leftInDeckOne' : 'leftInDeck', { n: left })
-                  : t(left === 1 ? 'leftAcrossDecksOne' : 'leftAcrossDecks', { n: left })}
+              {left === 0 ? t('everyCardLearned') : one ? t(left === 1 ? 'leftInDeckOne' : 'leftInDeck', { n: left }) : t(left === 1 ? 'leftAcrossDecksOne' : 'leftAcrossDecks', { n: left })}
             </div>
           </div>
           <div className="qz-stats" style={{ marginTop: 18 }}>
             <Stat label={t('gotIt')} value={studied.got} sub={t('ofTheStudied', { n: studied.cards })} />
             <Stat label={t('stillLearning')} value={studied.still_learning} sub={t('comeFirstNextTime')} />
-            <Stat
-              label={t('learned')}
-              value={t('xOfY', { n: learned, of })}
-              sub={gained > 0 ? <span className="qz-up">{t('gainedThisSession', { n: gained })}</span> : t('gotRightTwice')}
-            />
+            <Stat label={t('learned')} value={t('xOfY', { n: learned, of })} sub={gained > 0 ? <span className="qz-up">{t('gainedThisSession', { n: gained })}</span> : t('gotRightTwice')} />
           </div>
           <div className="qz-card qz-row" style={{ padding: '14px 18px', justifyContent: 'flex-start' }}>
             {studied.shared ? (
@@ -5777,12 +5515,16 @@ function BesideBlueprint(): JSX.Element {
             </Text>
           )}
           <div>
-            <Button size="sm" variant="quiet" disabled={!id} onClick={() => setMaking('quiz')}>
-              {t('newQuizFromThis')}
-            </Button>
-            <Button size="sm" variant="quiet" disabled={!id} onClick={() => setMaking('deck')}>
-              {t('newDeckFromThis')}
-            </Button>
+            {(overview?.features ?? ALL_ON).quizzes && (
+              <Button size="sm" variant="quiet" disabled={!id} onClick={() => setMaking('quiz')}>
+                {t('newQuizFromThis')}
+              </Button>
+            )}
+            {(overview?.features ?? ALL_ON).decks && (
+              <Button size="sm" variant="quiet" disabled={!id} onClick={() => setMaking('deck')}>
+                {t('newDeckFromThis')}
+              </Button>
+            )}
           </div>
           {data?.plan && (
             <div>
@@ -5819,7 +5561,8 @@ function Route({ segments, query }: { segments: string[]; query: URLSearchParams
     const made = query.get('made');
     return made ? <StartClosing made={made} deck={query.get('kind') === 'deck'} course={query.get('course')} generate={query.get('generate')} /> : <GetStarted />;
   }
-  if (kind === 'my-courses') return <MyCourses />;
+  // My courses was a page of its own until the home held the courses table
+  if (kind === 'my-courses') return <ToCourses />;
   if (kind === 'keep-studying') return <KeepStudying />;
   if (kind === 'deck' && id) return <DeckPage key={id} id={id} tab={tab ?? ''} generate={query.get('generate')} />;
   if (kind === 'study') {
@@ -5835,7 +5578,7 @@ function Route({ segments, query }: { segments: string[]; query: URLSearchParams
     const mode: AttemptMode = wanted === 'official' ? 'whole' : modeAsked === 'missed' || modeAsked === 'unseen' ? modeAsked : 'whole';
     return <Take key={`${id}/${wanted}/${mode}/${query.get('again') ?? ''}`} id={id} kind={wanted} mode={mode} />;
   }
-  return <QuizList show={query.get('show')} />;
+  return <HomePage tab={query.get('tab')} />;
 }
 
 function QuizIcon(): JSX.Element {
@@ -5846,8 +5589,41 @@ function QuizIcon(): JSX.Element {
   );
 }
 
+// Which parts of Academy the project uses. Courses are made of quizzes, so Quizzes stays on while Courses is.
+function FeatureSettings(): JSX.Element {
+  const host = usePluginHost();
+  const { t } = host;
+  const act = useAct();
+  const { data, error, reload } = useData<Overview>('overview');
+  if (error) return <Failed message={error} />;
+  if (!data) return <Loading />;
+  const { features } = data;
+  const turn = (name: keyof Overview['features'], on: boolean): void => {
+    void act(t('settingNotSaved'), async () => {
+      await host.put('feature', { name, on });
+      reload();
+    });
+  };
+  const row = (name: keyof Overview['features'], label: string, hint: string, locked = false): JSX.Element => (
+    <SettingRow
+      label={label}
+      hint={hint}
+      control={<Switch aria-label={label} checked={features[name]} disabled={locked} onChange={(event: { target: HTMLInputElement }) => turn(name, event.target.checked)} />}
+    />
+  );
+  return (
+    <Stack gap="md">
+      {row('courses', t('courses'), t('coursesSettingHint'))}
+      {row('quizzes', t('quizzes'), features.courses ? t('quizzesSettingLocked') : t('quizzesSettingHint'), features.courses)}
+      {row('decks', t('decks'), t('decksSettingHint'))}
+    </Stack>
+  );
+}
+
 export const page: PagePlugin = {
   name: 'academy',
+  settings: () => <FeatureSettings />,
+  settingsDrawn: ['courses', 'quizzes', 'decks'],
   strings: PAGE_STRINGS,
   views: [
     { sector: 'primary', name: 'main', title: 'Academy', icon: QuizIcon, render: () => <Sidebar /> },
@@ -5861,7 +5637,7 @@ export const page: PagePlugin = {
       run: (chat: { args: string; open: { kind?: string; id?: string }; send: (text: string) => void }) => {
         const about = chat.args || (chat.open.kind === 'blueprint' && chat.open.id ? `the blueprint ${chat.open.id}` : 'ask me what it should cover');
         chat.send(
-          `Generate a multiple-choice quiz on ${about}. Run \`eidos instructions academy\` first and follow what it says about writing questions. Start it with \`eidos academy quiz new\`, naming what it draws from, and ask me which course it belongs in if the project has any.`,
+          `Generate a multiple-choice quiz on ${about}. Make me its creator with \`--created-by\` and my alias. Run \`eidos instructions academy\` first and follow what it says about writing questions. Start it with \`eidos academy quiz new\`, naming what it draws from, and ask me which course it belongs in if the project has any.`,
         );
       },
     },
@@ -5871,7 +5647,7 @@ export const page: PagePlugin = {
       run: (chat: { args: string; open: { kind?: string; id?: string }; send: (text: string) => void }) => {
         const about = chat.args || (chat.open.kind === 'blueprint' && chat.open.id ? `the blueprint ${chat.open.id}` : 'ask me what it should cover');
         chat.send(
-          `Write a deck of flashcards on ${about}. Run \`eidos instructions academy\` first and follow what it says about writing cards. Start it with \`eidos academy deck new\`, naming what it draws from, and ask me which course it belongs in if the project has any.`,
+          `Write a deck of flashcards on ${about}. Make me its creator with \`--created-by\` and my alias. Run \`eidos instructions academy\` first and follow what it says about writing cards. Start it with \`eidos academy deck new\`, naming what it draws from, and ask me which course it belongs in if the project has any.`,
         );
       },
     },

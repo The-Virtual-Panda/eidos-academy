@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import path from 'node:path';
 import { referenceLink } from './question.ts';
 import { GUEST_FOLDER, guestAttempt, guestCopy, KEY_FOLDER, shareKey } from './share.ts';
-import { HostError, type Host } from 'eidosmd/plugin';
+import { HostError, type Host, type User } from 'eidosmd/plugin';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import {
   accessOf,
@@ -60,6 +60,13 @@ export interface ProjectPerson extends Person {
   name: string;
   email?: string | null;
   agent: boolean;
+}
+
+// Which parts of Academy the project has on, from its settings.
+export interface Features {
+  courses: boolean;
+  quizzes: boolean;
+  decks: boolean;
 }
 
 export interface Listed {
@@ -235,6 +242,27 @@ export class Store {
     return name ? { name, email: read('user.email') } : null;
   }
 
+  // The person here as Eidos knows them, by the account they are signed in with on an online project. An Eidos before 0.37.0
+  // answers only the user this machine acts as.
+  private personHere(): User | null {
+    return typeof this.host.person === 'function' ? this.host.person() : this.host.actingUser();
+  }
+
+  // Who a new quiz, deck, or course is by when nobody is named: the person acting, and for an agent, the person it works for.
+  private creator(): string | null {
+    const me = this.me();
+    if (me && !me.agent) return me.alias;
+    return this.personHere()?.alias ?? me?.alias ?? null;
+  }
+
+  // An alias's name for the page: the listed user's, else the person here when it is theirs.
+  nameOf(alias: string): string {
+    const listed = this.people().find((person) => person.alias === alias);
+    if (listed) return listed.name;
+    const here = this.personHere();
+    return here?.alias === alias ? here.name : alias;
+  }
+
   // Who a command or the page acts for, as the core signs a comment: the user a process
   // names (never the page's, since the server's environment is not the person at the page),
   // else the one this machine acts as, else the git identity matched to a listed user.
@@ -245,10 +273,10 @@ export class Store {
       const named = process.env['EIDOS_USER']?.trim();
       if (named) return find(named);
     }
-    const acting = this.host.actingUser();
-    if (acting) {
-      const listed = (acting.alias && find(acting.alias)) || find(acting.name);
-      if (listed) return listed;
+    const here = this.personHere();
+    if (here) {
+      const listed = (here.alias && find(here.alias)) || find(here.name);
+      return listed ?? { name: here.name, email: here.email, alias: here.alias, owner: false, agent: here.agent === true };
     }
     const identity = this.gitIdentity();
     if (!identity) return null;
@@ -291,6 +319,19 @@ export class Store {
     const me = this.me();
     if (me?.agent) throw new HostError(403, 'only people take quizzes, so an agent has no attempts');
     return me?.alias ?? LOCAL_PERSON;
+  }
+
+  // ---- what Academy offers here -------------------------------------------------
+
+  // The parts of Academy the project keeps on. A course is made of quizzes, so courses on keep quizzes on.
+  features(): Features {
+    const on = (name: keyof Features): boolean => this.host.settings().get(name) !== false;
+    const courses = on('courses');
+    return { courses, quizzes: courses || on('quizzes'), decks: on('decks') };
+  }
+
+  private requireFeature(name: keyof Features): void {
+    if (!this.features()[name]) throw new HostError(409, `${name} are off in this project's Academy settings`);
   }
 
   // ---- writing quizzes and courses ---------------------------------------------
@@ -373,6 +414,7 @@ export class Store {
   async createQuiz(input: { closed?: boolean; title: string; draws_from?: string[]; course?: string | null; created_by?: string | null; rank?: number | null; local?: boolean }): Promise<Quiz> {
     const title = input.title.trim();
     if (!title) throw new HostError(400, 'a quiz needs a title');
+    this.requireFeature('quizzes');
     const listed = this.list();
     const course = input.course ?? null;
     const local = input.local ?? (course !== null && this.course(course).local);
@@ -384,7 +426,7 @@ export class Store {
       ),
       title,
       draws_from: input.draws_from ?? [],
-      created_by: input.created_by === undefined ? (this.me()?.alias ?? null) : input.created_by,
+      created_by: input.created_by === undefined ? this.creator() : input.created_by,
       proctors: [],
       // nothing to ask yet, whatever the file comes to say
       status: 'closed',
@@ -453,6 +495,7 @@ export class Store {
   async createCourse(input: { title: string; description?: string; created_by?: string | null; content?: string[]; study_plan?: string[]; local?: boolean }): Promise<Course> {
     const title = input.title.trim();
     if (!title) throw new HostError(400, 'a course needs a title');
+    this.requireFeature('courses');
     const listed = this.list();
     const local = input.local ?? false;
     const folder = this.freeFolder(local ? this.localFolder() : this.folderName(), title);
@@ -463,7 +506,7 @@ export class Store {
       ),
       title,
       description: input.description ?? '',
-      created_by: input.created_by === undefined ? (this.me()?.alias ?? null) : input.created_by,
+      created_by: input.created_by === undefined ? this.creator() : input.created_by,
       content: input.content ?? [],
       study_plan: input.study_plan ?? [],
       path: `${folder}/${COURSE_FILE}`,
@@ -548,6 +591,7 @@ export class Store {
   }): Promise<Deck> {
     const title = input.title.trim();
     if (!title) throw new HostError(400, 'a deck needs a title');
+    this.requireFeature('decks');
     const listed = this.list();
     const course = input.course ?? null;
     const local = input.local ?? (course !== null && this.course(course).local);
@@ -560,7 +604,7 @@ export class Store {
       title,
       draws_from: input.draws_from ?? [],
       made_from: input.made_from ?? null,
-      created_by: input.created_by === undefined ? (this.me()?.alias ?? null) : input.created_by,
+      created_by: input.created_by === undefined ? this.creator() : input.created_by,
       proctors: [],
       status: 'closed',
       closed: input.closed ?? false,
@@ -701,6 +745,11 @@ export class Store {
   practiceAttempts(quiz?: string): Attempt[] {
     const attempts = this.attemptsIn(path.join(this.host.workspace, 'local', 'results'));
     return quiz ? attempts.filter((attempt) => attempt.quiz === quiz) : attempts;
+  }
+
+  // Deletes practice attempts from this machine; official ones are the project's and stay.
+  removePractice(attempts: Attempt[]): void {
+    for (const attempt of attempts) rmSync(path.join(this.host.workspace, 'local', 'results', attempt.by, `${attempt.id}.yaml`));
   }
 
   newAttemptId(): string {
