@@ -3,3 +3,6 @@ dist/
 
 # a local trial on real course content: its project and app data, never committed, since the lessons are not ours to publish
 trial/
+
+# Eidos project: online, synced, not git
+/Blueprints/
