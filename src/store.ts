@@ -6,6 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { cachedRead, deepFreeze } from './file-cache.ts';
 import { referenceLink } from './question.ts';
 import { GUEST_FOLDER, guestAttempt, guestCopy, KEY_FOLDER, shareKey } from './share.ts';
 import { HostError, type Host, type User } from 'eidosmd/plugin';
@@ -89,18 +90,53 @@ function listDir(folder: string): string[] {
   }
 }
 
+// What one file of the plugin's folder reads as: a quiz, a deck, or why it does not read.
+type ReadItem = { kind: 'quiz'; item: Quiz } | { kind: 'deck'; item: Deck } | { kind: 'problem'; message: string };
+
 export type Placed = { kind: 'quiz'; item: Quiz } | { kind: 'deck'; item: Deck };
 
 export class Store {
   constructor(private readonly host: Host) {}
 
+  // What one request has read while it answers, so each file and listing is read once a request however often its
+  // rules ask. Null outside a pass: a command, and the next request, read the files as they are.
+  private memo: Map<string, unknown> | null = null;
+
+  // Runs `answer` with what it reads kept until it returns. Only its synchronous part is covered, so what a promise
+  // does after its first wait reads afresh; a write drops what was kept, so nothing after it reads what was there before.
+  pass<T>(answer: () => T): T {
+    if (this.memo) return answer();
+    this.memo = new Map();
+    try {
+      return answer();
+    } finally {
+      this.memo = null;
+    }
+  }
+
+  private once<T>(key: string, read: () => T): T {
+    if (!this.memo) return read();
+    if (this.memo.has(key)) return this.memo.get(key) as T;
+    const value = read();
+    this.memo.set(key, value);
+    return value;
+  }
+
+  private changed(): void {
+    this.memo?.clear();
+  }
+
+  private context(): ReturnType<Host['context']> {
+    return this.once('context', () => this.host.context());
+  }
+
   get root(): string {
-    return this.host.context().root;
+    return this.context().root;
   }
 
   // the folder the framework declares as the plugin's, whatever the owner named it
   folderName(): string {
-    const declared = this.host.context().framework.folders.find((folder) => folder.ownedBy === '@academy/academy');
+    const declared = this.context().framework.folders.find((folder) => folder.ownedBy === '@academy/academy');
     return declared?.name ?? 'academy';
   }
 
@@ -124,6 +160,7 @@ export class Store {
   // A file of the plugin's own folder goes through the host's one write path, so others get it;
   // one in the local folder is written straight to this machine and goes nowhere.
   private async write(rel: string, text: string): Promise<void> {
+    this.changed();
     mkdirSync(path.dirname(this.abs(rel)), { recursive: true });
     if (this.isLocal(rel)) writeFileSync(this.abs(rel), text);
     else await this.host.writeFile(rel, text);
@@ -132,6 +169,10 @@ export class Store {
   // ---- reading ------------------------------------------------------------------
 
   list(): Listed {
+    return this.once('list', () => this.listAfresh());
+  }
+
+  private listAfresh(): Listed {
     const quizzes: Quiz[] = [];
     const decks: Deck[] = [];
     const courses: Course[] = [];
@@ -145,21 +186,33 @@ export class Store {
     quizzes.sort(byRank);
     decks.sort(byRank);
     courses.sort((a, b) => a.title.localeCompare(b.title));
-    return { quizzes, decks, courses, problems };
+    // shared by everything one request asks, so nobody sorts or changes it in place
+    return deepFreeze({ quizzes, decks, courses, problems });
   }
 
   // One folder of quizzes, decks, and courses: the plugin's own, or the local one, laid out alike.
   private readFolder(folder: string, local: boolean, into: Listed): void {
     const { quizzes, decks, courses, problems } = into;
     const readQuiz = (rel: string, course: string | null): void => {
-      let source = '';
+      // what the file holds depends on the course its folder is, so the course is part of the parse's name
+      const read = (): ReadItem =>
+        cachedRead(this.abs(rel), `item:${course ?? ''}`, (source) => {
+          const deck = isDeckSource(source);
+          try {
+            return deck ? { kind: 'deck', item: parseDeck(source, rel, course) } : { kind: 'quiz', item: parseQuiz(source, rel, course) };
+          } catch (cause) {
+            return { kind: 'problem', message: `this ${deck ? 'deck' : 'quiz'} does not read: ${cause instanceof Error ? cause.message : String(cause)}` };
+          }
+        });
+      let held: ReadItem;
       try {
-        source = readFileSync(this.abs(rel), 'utf8');
-        if (isDeckSource(source)) decks.push({ ...parseDeck(source, rel, course), local });
-        else quizzes.push({ ...parseQuiz(source, rel, course), local });
+        held = read();
       } catch (cause) {
-        problems.push({ path: rel, message: `this ${isDeckSource(source) ? 'deck' : 'quiz'} does not read: ${cause instanceof Error ? cause.message : String(cause)}` });
+        held = { kind: 'problem', message: `this quiz does not read: ${cause instanceof Error ? cause.message : String(cause)}` };
       }
+      if (held.kind === 'deck') decks.push({ ...held.item, local });
+      else if (held.kind === 'quiz') quizzes.push({ ...held.item, local });
+      else problems.push({ path: rel, message: held.message });
     };
     for (const name of listDir(this.abs(folder))) {
       const rel = `${folder}/${name}`;
@@ -173,7 +226,8 @@ export class Store {
       let course: Course | null = null;
       if (existsSync(this.abs(`${rel}/${COURSE_FILE}`))) {
         try {
-          course = { ...parseCourse(readFileSync(this.abs(`${rel}/${COURSE_FILE}`), 'utf8'), `${rel}/${COURSE_FILE}`), local };
+          const parsed = cachedRead(this.abs(`${rel}/${COURSE_FILE}`), 'course', (source) => parseCourse(source, `${rel}/${COURSE_FILE}`));
+          course = { ...parsed, local };
           courses.push(course);
         } catch (cause) {
           problems.push({ path: `${rel}/${COURSE_FILE}`, message: `this course does not read: ${cause instanceof Error ? cause.message : String(cause)}` });
@@ -218,22 +272,30 @@ export class Store {
 
   // The host hands a plugin the user this machine acts as, not the list of them, so the
   // list is read from the file `eidos users` keeps.
-  people(): ProjectPerson[] {
-    try {
-      const settings = parseYaml(readFileSync(this.abs('.eidos/plugins/eidosmd/settings.yaml'), 'utf8')) as { users?: Array<Record<string, unknown>> } | null;
-      return (settings?.users ?? []).map((user) => ({
-        name: String(user['name'] ?? ''),
-        email: typeof user['email'] === 'string' ? user['email'] : null,
-        alias: typeof user['alias'] === 'string' && user['alias'] !== '' ? user['alias'] : null,
-        owner: user['owner'] === true,
-        agent: user['agent'] === true,
-      }));
-    } catch {
-      return [];
-    }
+  people(): readonly ProjectPerson[] {
+    return this.once('people', () => {
+      try {
+        return cachedRead(this.abs('.eidos/plugins/eidosmd/settings.yaml'), 'people', (text) => {
+          const settings = parseYaml(text) as { users?: Array<Record<string, unknown>> } | null;
+          return (settings?.users ?? []).map((user) => ({
+            name: String(user['name'] ?? ''),
+            email: typeof user['email'] === 'string' ? user['email'] : null,
+            alias: typeof user['alias'] === 'string' && user['alias'] !== '' ? user['alias'] : null,
+            owner: user['owner'] === true,
+            agent: user['agent'] === true,
+          }));
+        });
+      } catch {
+        return [];
+      }
+    });
   }
 
   gitIdentity(): { name: string; email: string | null } | null {
+    return this.once('git', () => this.gitIdentityAfresh());
+  }
+
+  private gitIdentityAfresh(): { name: string; email: string | null } | null {
     const read = (key: string): string | null => {
       const run = spawnSync('git', ['config', key], { cwd: this.root, encoding: 'utf8' });
       return run.status === 0 ? run.stdout.trim() || null : null;
@@ -245,7 +307,7 @@ export class Store {
   // The person here as Eidos knows them, by the account they are signed in with on an online project. An Eidos before 0.37.0
   // answers only the user this machine acts as.
   private personHere(): User | null {
-    return typeof this.host.person === 'function' ? this.host.person() : this.host.actingUser();
+    return this.once('person', () => (typeof this.host.person === 'function' ? this.host.person() : this.host.actingUser()));
   }
 
   // Who a new quiz, deck, or course is by when nobody is named: the person acting, and for an agent, the person it works for.
@@ -267,6 +329,10 @@ export class Store {
   // names (never the page's, since the server's environment is not the person at the page),
   // else the one this machine acts as, else the git identity matched to a listed user.
   me(): ProjectPerson | null {
+    return this.once('me', () => this.meAfresh());
+  }
+
+  private meAfresh(): ProjectPerson | null {
     const people = this.people();
     const find = (key: string): ProjectPerson | null => people.find((person) => person.alias === key || person.name === key) ?? null;
     if (!this.host.serving) {
@@ -309,6 +375,7 @@ export class Store {
     }
     const identity = this.gitIdentity();
     if (!identity) throw new HostError(400, `${what.toLowerCase()} needs a name: pick who you are in the project, or set your git name`);
+    this.changed();
     const { user } = this.host.addPerson({ name: identity.name, email: identity.email });
     if (!user.alias) throw new HostError(400, `${user.name} has no alias to sign an attempt with; give them one in the project's users`);
     return { name: user.name, alias: user.alias, owner: user.owner === true, agent: false };
@@ -325,6 +392,10 @@ export class Store {
 
   // The parts of Academy the project keeps on. A course is made of quizzes, so courses on keep quizzes on.
   features(): Features {
+    return this.once('features', () => this.featuresAfresh());
+  }
+
+  private featuresAfresh(): Features {
     const on = (name: keyof Features): boolean => this.host.settings().get(name) !== false;
     const courses = on('courses');
     return { courses, quizzes: courses || on('quizzes'), decks: on('decks') };
@@ -452,6 +523,7 @@ export class Store {
     this.sameSide(course, quiz.local, 'quiz');
     const moved: Quiz = { ...quiz, course, rank: this.nextRank(course), path: this.freePath(this.courseFolder(course, quiz.local), quiz.title) };
     renameSync(this.abs(quiz.path), this.abs(moved.path));
+    this.changed();
     await this.saveQuiz(moved);
     return moved;
   }
@@ -489,6 +561,7 @@ export class Store {
   removeQuiz(id: string): Quiz {
     const quiz = this.quiz(id);
     rmSync(this.abs(quiz.path));
+    this.changed();
     return quiz;
   }
 
@@ -536,6 +609,7 @@ export class Store {
     for (const quiz of quizzes) await this.moveQuiz(quiz.id, null);
     for (const deck of decks) await this.moveDeck(deck.id, null);
     rmSync(this.abs(path.posix.dirname(course.path)), { recursive: true });
+    this.changed();
     return { course, quizzes: quizzes.length, decks: decks.length };
   }
 
@@ -561,6 +635,7 @@ export class Store {
         else await this.write(rel, renderDeck(owner({ ...placed.item, path: rel, local: toLocal })));
       }
       rmSync(this.abs(from), { recursive: true });
+      this.changed();
       return { kind: 'course', id: course.id, moved: inside.length };
     }
     const placed = this.placed(id);
@@ -569,6 +644,7 @@ export class Store {
     const item = owner({ ...placed.item, course: null, rank: Number.MAX_SAFE_INTEGER, path: rel, local: toLocal });
     await this.write(rel, placed.kind === 'quiz' ? renderQuiz(item as Quiz) : renderDeck(item as Deck));
     rmSync(this.abs(placed.item.path));
+    this.changed();
     return { kind: placed.kind, id: placed.item.id, moved: 1 };
   }
 
@@ -627,6 +703,7 @@ export class Store {
     this.sameSide(course, deck.local, 'deck');
     const moved: Deck = { ...deck, course, rank: this.nextRank(course), path: this.freePath(this.courseFolder(course, deck.local), deck.title) };
     renameSync(this.abs(deck.path), this.abs(moved.path));
+    this.changed();
     await this.saveDeck(moved);
     return moved;
   }
@@ -634,6 +711,7 @@ export class Store {
   removeDeck(id: string): Deck {
     const deck = this.deck(id);
     rmSync(this.abs(deck.path));
+    this.changed();
     return deck;
   }
 
@@ -660,7 +738,11 @@ export class Store {
 
   // ---- attempts --------------------------------------------------------------------
 
-  private attemptsIn(folder: string): Attempt[] {
+  private attemptsIn(folder: string): readonly Attempt[] {
+    return this.once(`attempts:${folder}`, () => this.attemptsAfresh(folder));
+  }
+
+  private attemptsAfresh(folder: string): readonly Attempt[] {
     const attempts: Attempt[] = [];
     for (const person of listDir(folder)) {
       const held = path.join(folder, person);
@@ -668,17 +750,21 @@ export class Store {
       for (const name of listDir(held)) {
         if (!name.endsWith('.yaml') || name === 'sessions.yaml' || name === ENROLLMENTS_FILE) continue;
         try {
-          attempts.push(parseAttempt(readFileSync(path.join(held, name), 'utf8')));
+          attempts.push(cachedRead(path.join(held, name), 'attempt', parseAttempt));
         } catch {
           // a file that does not read is reported by the check, and left out of every sum
         }
       }
     }
-    return attempts;
+    return Object.freeze(attempts);
   }
 
   // official attempts, everyone's, with every grade given to their written answers
   officialAttempts(quiz?: string): Attempt[] {
+    return [...this.once(`official:${quiz ?? ''}`, () => this.officialAfresh(quiz))];
+  }
+
+  private officialAfresh(quiz?: string): readonly Attempt[] {
     const all = this.attemptsIn(path.join(this.host.workspace, 'results'));
     const attempts = quiz ? all.filter((attempt) => attempt.quiz === quiz) : all;
     if (!attempts.some((attempt) => attempt.answers.some((answer) => answer.question.type === 'written'))) return attempts;
@@ -711,6 +797,10 @@ export class Store {
   // ---- grades of written answers (Academy REQ66) -----------------------------------------
 
   grades(quiz?: string): Grade[] {
+    return [...this.once(`grades:${quiz ?? ''}`, () => this.gradesAfresh(quiz))];
+  }
+
+  private gradesAfresh(quiz?: string): readonly Grade[] {
     const grades: Grade[] = [];
     const results = path.join(this.host.workspace, 'results');
     for (const person of listDir(results)) {
@@ -719,14 +809,14 @@ export class Store {
       for (const name of listDir(folder)) {
         if (!name.endsWith('.yaml')) continue;
         try {
-          const grade = parseGrade(readFileSync(path.join(folder, name), 'utf8'));
+          const grade = cachedRead(path.join(folder, name), 'grade', parseGrade);
           if (!quiz || grade.quiz === quiz) grades.push(grade);
         } catch {
           // a file that does not read is left out, as an attempt is
         }
       }
     }
-    return grades;
+    return Object.freeze(grades);
   }
 
   newGradeId(): string {
@@ -738,17 +828,19 @@ export class Store {
   }
 
   async saveGrade(grade: Grade): Promise<void> {
+    this.changed();
     await this.host.writeFile(`${this.workspaceRel}/results/${grade.by}/${GRADES_FOLDER}/${grade.id}.yaml`, renderGrade(grade));
   }
 
   // practice attempts, this machine's
   practiceAttempts(quiz?: string): Attempt[] {
     const attempts = this.attemptsIn(path.join(this.host.workspace, 'local', 'results'));
-    return quiz ? attempts.filter((attempt) => attempt.quiz === quiz) : attempts;
+    return quiz ? attempts.filter((attempt) => attempt.quiz === quiz) : [...attempts];
   }
 
   // Deletes practice attempts from this machine; official ones are the project's and stay.
   removePractice(attempts: Attempt[]): void {
+    this.changed();
     for (const attempt of attempts) rmSync(path.join(this.host.workspace, 'local', 'results', attempt.by, `${attempt.id}.yaml`));
   }
 
@@ -761,6 +853,7 @@ export class Store {
   }
 
   async saveAttempt(attempt: Attempt): Promise<void> {
+    this.changed();
     if (attempt.kind === 'official') {
       await this.host.writeFile(`${this.workspaceRel}/results/${attempt.by}/${attempt.id}.yaml`, renderAttempt(attempt));
       return;
@@ -772,20 +865,24 @@ export class Store {
 
   // ---- study sessions with a deck -----------------------------------------------------
 
-  private reviewsIn(folder: string, shared: boolean): Array<Review & { shared: boolean }> {
+  private reviewsIn(folder: string, shared: boolean): ReadonlyArray<Review & { shared: boolean }> {
+    return this.once(`reviews:${shared}:${folder}`, () => this.reviewsAfresh(folder, shared));
+  }
+
+  private reviewsAfresh(folder: string, shared: boolean): ReadonlyArray<Review & { shared: boolean }> {
     const reviews: Array<Review & { shared: boolean }> = [];
     for (const person of listDir(folder)) {
       const held = shared ? path.join(folder, person, REVIEWS_FOLDER) : path.join(folder, person);
       for (const name of listDir(held)) {
         if (!name.endsWith('.yaml')) continue;
         try {
-          reviews.push({ ...parseReview(readFileSync(path.join(held, name), 'utf8')), shared });
+          reviews.push({ ...cachedRead(path.join(held, name), 'review', parseReview), shared });
         } catch {
           // a file that does not read is left out of every sum
         }
       }
     }
-    return reviews;
+    return deepFreeze(reviews);
   }
 
   // A person's sessions with a deck: those committed under their name, and this machine's own
@@ -819,6 +916,7 @@ export class Store {
   // Someone signed in keeps their sessions with the project, so where they are in a deck follows
   // them to any machine; with nobody selected, they stay on this one.
   async saveReview(review: Review, shared: boolean): Promise<void> {
+    this.changed();
     if (shared) {
       await this.host.writeFile(`${this.workspaceRel}/results/${review.by}/${REVIEWS_FOLDER}/${review.id}.yaml`, renderReview(review));
       return;
@@ -841,7 +939,7 @@ export class Store {
   // What Quizzes, this plugin's name before 0.3.0, left in the project: the folder the
   // framework declares as its own, and its workspace's results and practice files.
   quizzesLeft(): { folder: string | null; files: string[]; results: string[] } {
-    const declared = this.host.context().framework.folders.find((folder) => folder.ownedBy === QUIZZES_OWNER)?.name ?? null;
+    const declared = this.context().framework.folders.find((folder) => folder.ownedBy === QUIZZES_OWNER)?.name ?? null;
     const walk = (rel: string): string[] => {
       const out: string[] = [];
       for (const name of listDir(this.abs(rel))) {
@@ -862,6 +960,7 @@ export class Store {
   // file into Academy's workspace. Ids stay, so every attempt still names its quiz. The old
   // folder's entry in the framework is the framework editor's to take out.
   moveFromQuizzes(): { quizzes: number; courses: number; results: number; folder: string | null } {
+    this.changed();
     const left = this.quizzesLeft();
     let quizzes = 0;
     let courses = 0;
@@ -914,13 +1013,15 @@ export class Store {
 
   // A person's own file beside their attempts, so two people enrolling never conflict
   // (Academy REQ41): the courses they are in, each with when they enrolled.
-  enrollmentsOf(alias: string): Record<string, string> {
-    try {
-      const held = parseYaml(readFileSync(path.join(this.host.workspace, 'results', alias, ENROLLMENTS_FILE), 'utf8')) as { courses?: Record<string, string> } | null;
-      return held?.courses ?? {};
-    } catch {
-      return {};
-    }
+  enrollmentsOf(alias: string): Readonly<Record<string, string>> {
+    return this.once(`enrollments:${alias}`, () => {
+      try {
+        const held = cachedRead(path.join(this.host.workspace, 'results', alias, ENROLLMENTS_FILE), 'yaml', parseYaml) as { courses?: Record<string, string> } | null;
+        return held?.courses ?? {};
+      } catch {
+        return {};
+      }
+    });
   }
 
   // Everyone in a course, read from each person's own file.
@@ -933,8 +1034,9 @@ export class Store {
   }
 
   async setEnrolled(alias: string, course: string, enrolled: boolean): Promise<void> {
-    const held = this.enrollmentsOf(alias);
+    const held = { ...this.enrollmentsOf(alias) };
     if (enrolled === Boolean(held[course])) return;
+    this.changed();
     if (enrolled) held[course] = new Date().toISOString();
     else delete held[course];
     await this.host.writeFile(`${this.workspaceRel}/results/${alias}/${ENROLLMENTS_FILE}`, stringifyYaml({ courses: held }));
@@ -942,17 +1044,20 @@ export class Store {
 
   // ---- study sessions ----------------------------------------------------------------
 
-  sessionsDone(alias: string): Record<string, string> {
-    try {
-      const held = parseYaml(readFileSync(path.join(this.host.workspace, 'results', alias, 'sessions.yaml'), 'utf8')) as { done?: Record<string, string> } | null;
-      return held?.done ?? {};
-    } catch {
-      return {};
-    }
+  sessionsDone(alias: string): Readonly<Record<string, string>> {
+    return this.once(`sessions:${alias}`, () => {
+      try {
+        const held = cachedRead(path.join(this.host.workspace, 'results', alias, 'sessions.yaml'), 'yaml', parseYaml) as { done?: Record<string, string> } | null;
+        return held?.done ?? {};
+      } catch {
+        return {};
+      }
+    });
   }
 
   async setSessionDone(alias: string, blueprint: string, done: boolean): Promise<void> {
-    const held = this.sessionsDone(alias);
+    const held = { ...this.sessionsDone(alias) };
+    this.changed();
     if (done) held[blueprint] = new Date().toISOString().slice(0, 10);
     else delete held[blueprint];
     await this.host.writeFile(`${this.workspaceRel}/results/${alias}/sessions.yaml`, stringifyYaml({ done: held }));
@@ -963,7 +1068,7 @@ export class Store {
   sectionsOf(ids: string[]): Array<{ id: string; title: string; rel: string; sections: string[] }> {
     const wanted = new Set(ids);
     const found: Array<{ id: string; title: string; rel: string; sections: string[] }> = [];
-    for (const blueprint of this.host.context().blueprints) {
+    for (const blueprint of this.context().blueprints) {
       const id = blueprint.properties?.['id'];
       if (typeof id !== 'string' || !wanted.has(id)) continue;
       const title = blueprint.properties?.['title'];
@@ -979,7 +1084,7 @@ export class Store {
 
   blueprintsOf(links: string[]): Array<{ id: string; title: string; rel: string }> {
     const found = new Map<string, { id: string; title: string; rel: string }>();
-    for (const blueprint of this.host.context().blueprints) {
+    for (const blueprint of this.context().blueprints) {
       const id = blueprint.properties?.['id'];
       if (typeof id !== 'string') continue;
       const collection = blueprint.collection.name;
